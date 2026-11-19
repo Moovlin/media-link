@@ -1,0 +1,14 @@
+.git
+.github
+data
+*.db
+*.db-shm
+*.db-wal
+bin
+tmp
+.env
+*.log
+PLAN.md
+README.md
+compose*.yaml
+Makefile

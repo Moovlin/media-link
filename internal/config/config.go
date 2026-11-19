@@ -1,0 +1,361 @@
+// Package config loads runtime configuration from environment variables.
+// Every variable is prefixed with MEDIALINK_ so the app is easy to configure
+// from a container, a compose file, or a cloud secret store.
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the fully validated runtime configuration.
+type Config struct {
+	Host string
+	Port int
+
+	DBDriver string
+	DBDSN    string
+
+	PGURL      string
+	PGHost     string
+	PGPort     string
+	PGDatabase string
+	PGUser     string
+	PGPassword string
+	PGSSLMode  string
+
+	DBMaxOpenConns    int
+	DBMaxIdleConns    int
+	DBConnMaxLifetime time.Duration
+
+	LogLevel  string
+	LogFormat string
+
+	MetadataFetchEnabled  bool
+	MetadataFetchOnCreate bool
+	MetadataFetchTimeout  time.Duration
+	MetadataMaxBodyBytes  int64
+
+	AuthStrategies []string
+	TrustedProxies []*net.IPNet
+	ProxyHeaders   []string
+	StatsPublic    bool
+	UIBasePath     string // optional subpath (e.g. "/app") when served behind a proxy
+}
+
+// Load reads, defaults and validates configuration from the environment.
+func Load() (*Config, error) {
+	c := &Config{
+		Host:                  envStr("HOST", "0.0.0.0"),
+		DBDriver:              strings.ToLower(envStr("DB_DRIVER", "sqlite")),
+		DBDSN:                 envStr("DB_DSN", "data/medialink.db"),
+		PGURL:                 envStr("PG_URL", ""),
+		PGHost:                envStr("PG_HOST", ""),
+		PGPort:                envStr("PG_PORT", ""),
+		PGDatabase:            envStr("PG_DATABASE", ""),
+		PGUser:                envStr("PG_USER", ""),
+		PGPassword:            envStr("PG_PASSWORD", ""),
+		PGSSLMode:             envStr("PG_SSLMODE", "require"),
+		LogLevel:              strings.ToLower(envStr("LOG_LEVEL", "info")),
+		LogFormat:             strings.ToLower(envStr("LOG_FORMAT", "text")),
+		StatsPublic:           envBool("STATS_PUBLIC", false),
+		MetadataFetchEnabled:  envBool("METADATA_FETCH_ENABLED", true),
+		MetadataFetchOnCreate: envBool("METADATA_FETCH_ON_CREATE", false),
+		AuthStrategies:        envList("AUTH_STRATEGIES", []string{"token"}),
+		ProxyHeaders:          envList("PROXY_USER_HEADERS", []string{"Remote-User", "X-Forwarded-User"}),
+		UIBasePath:            envStr("UI_BASE_PATH", ""),
+	}
+
+	var err error
+	if c.Port, err = envInt("PORT", 8080); err != nil {
+		return nil, err
+	}
+	if c.DBMaxOpenConns, err = envInt("DB_MAX_OPEN_CONNS", 4); err != nil {
+		return nil, err
+	}
+	if c.DBMaxIdleConns, err = envInt("DB_MAX_IDLE_CONNS", 2); err != nil {
+		return nil, err
+	}
+	if c.DBConnMaxLifetime, err = envDuration("DB_CONN_MAX_LIFETIME", 30*time.Minute); err != nil {
+		return nil, err
+	}
+	if c.MetadataFetchTimeout, err = envDuration("METADATA_FETCH_TIMEOUT", 5*time.Second); err != nil {
+		return nil, err
+	}
+	if max, err := envInt64("METADATA_MAX_BODY_BYTES", 1<<20); err != nil {
+		return nil, err
+	} else {
+		c.MetadataMaxBodyBytes = max
+	}
+
+	for _, cidr := range envList("TRUSTED_PROXIES", nil) {
+		_, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("MEDIALINK_TRUSTED_PROXIES: invalid CIDR %q: %w", cidr, err)
+		}
+		c.TrustedProxies = append(c.TrustedProxies, network)
+	}
+
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Config) validate() error {
+	var missing []string
+	require := func(name, value string) {
+		if strings.TrimSpace(value) == "" {
+			missing = append(missing, "MEDIALINK_"+name)
+		}
+	}
+
+	switch c.DBDriver {
+	case "sqlite", "postgres":
+	default:
+		return fmt.Errorf("MEDIALINK_DB_DRIVER must be sqlite or postgres, got %q", c.DBDriver)
+	}
+	if c.DBDriver == "sqlite" {
+		require("DB_DSN", c.DBDSN)
+	}
+
+	if c.DBDriver == "postgres" {
+		value, err := c.PostgresDSN()
+		if err != nil {
+			return err
+		}
+		_ = value
+		if strings.TrimSpace(c.PGURL) == "" {
+			require("PG_HOST", c.PGHost)
+			require("PG_DATABASE", c.PGDatabase)
+			require("PG_USER", c.PGUser)
+			require("PG_PASSWORD", c.PGPassword)
+		}
+	}
+
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("MEDIALINK_PORT must be between 1 and 65535, got %d", c.Port)
+	}
+	if bp := strings.TrimSpace(c.UIBasePath); bp != "" {
+		if strings.ContainsAny(bp, " ://") {
+			return fmt.Errorf("MEDIALINK_UI_BASE_PATH must be a simple path like /app, got %q", c.UIBasePath)
+		}
+	}
+	if c.DBMaxOpenConns < 1 {
+		return fmt.Errorf("MEDIALINK_DB_MAX_OPEN_CONNS must be at least 1")
+	}
+	if c.DBMaxIdleConns < 0 {
+		return fmt.Errorf("MEDIALINK_DB_MAX_IDLE_CONNS cannot be negative")
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("MEDIALINK_LOG_LEVEL must be debug, info, warn or error")
+	}
+	switch c.LogFormat {
+	case "text", "json":
+	default:
+		return fmt.Errorf("MEDIALINK_LOG_FORMAT must be text or json")
+	}
+
+	knownStrategy := map[string]bool{"token": true, "proxy": true}
+	for _, s := range c.AuthStrategies {
+		if !knownStrategy[strings.ToLower(strings.TrimSpace(s))] {
+			return fmt.Errorf("MEDIALINK_AUTH_STRATEGIES contains unsupported strategy %q", s)
+		}
+	}
+	if len(c.AuthStrategies) == 0 {
+		return fmt.Errorf("MEDIALINK_AUTH_STRATEGIES must contain at least one strategy")
+	}
+	for _, s := range c.AuthStrategies {
+		if strings.EqualFold(s, "proxy") && len(c.TrustedProxies) == 0 {
+			return fmt.Errorf("MEDIALINK_TRUSTED_PROXIES must be set when proxy auth is enabled, otherwise headers could be spoofed")
+		}
+	}
+
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// ListenAddr returns the address the HTTP server should bind.
+func (c *Config) ListenAddr() string {
+	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+}
+
+// HasTokenAuth reports whether the token auth strategy is enabled. The web UI
+// only shows its sign-in form when token auth is available; with proxy or OIDC
+// auth the current principal is supplied by the server instead.
+func (c *Config) HasTokenAuth() bool {
+	for _, s := range c.AuthStrategies {
+		if strings.EqualFold(strings.TrimSpace(s), "token") {
+			return true
+		}
+	}
+	return false
+}
+
+// PostgresDSN builds the pgx connection string. MEDIALINK_PG_URL is used as
+// the base when present; discrete variables override individual components.
+func (c *Config) PostgresDSN() (string, error) {
+	if strings.TrimSpace(c.PGURL) == "" {
+		u := &url.URL{Scheme: "postgres"}
+		if c.PGUser != "" {
+			u.User = url.UserPassword(c.PGUser, c.PGPassword)
+		}
+		port := c.PGPort
+		if port == "" {
+			port = "5432"
+		}
+		u.Host = net.JoinHostPort(c.PGHost, port)
+		u.Path = "/" + c.PGDatabase
+		q := url.Values{}
+		mode := c.PGSSLMode
+		if mode == "" {
+			mode = "require"
+		}
+		q.Set("sslmode", mode)
+		u.RawQuery = q.Encode()
+		return u.String(), nil
+	}
+
+	u, err := url.Parse(strings.TrimSpace(c.PGURL))
+	if err != nil {
+		return "", fmt.Errorf("MEDIALINK_PG_URL is not a valid URL: %w", err)
+	}
+	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
+		return "", fmt.Errorf("MEDIALINK_PG_URL must use postgres:// or postgresql://")
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("MEDIALINK_PG_URL is missing a host")
+	}
+
+	host := u.Hostname()
+	if c.PGHost != "" {
+		host = c.PGHost
+	}
+	port := u.Port()
+	if port == "" {
+		port = "5432"
+	}
+	if c.PGPort != "" {
+		port = c.PGPort
+	}
+	u.Host = net.JoinHostPort(host, port)
+
+	if c.PGUser != "" {
+		password := c.PGPassword
+		if password == "" && u.User != nil {
+			password, _ = u.User.Password()
+		}
+		u.User = url.UserPassword(c.PGUser, password)
+	} else if c.PGPassword != "" {
+		username := "postgres"
+		if u.User != nil {
+			username = u.User.Username()
+		}
+		u.User = url.UserPassword(username, c.PGPassword)
+	}
+
+	if c.PGDatabase != "" {
+		u.Path = "/" + c.PGDatabase
+	}
+
+	q := u.Query()
+	if c.PGSSLMode != "" {
+		q.Set("sslmode", c.PGSSLMode)
+	} else if q.Get("sslmode") == "" {
+		q.Set("sslmode", "require")
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// RedactDSN removes the password from a DSN so it is safe to log.
+func RedactDSN(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "<invalid dsn>"
+	}
+	if u.User != nil {
+		if _, ok := u.User.Password(); ok {
+			u.User = url.UserPassword(u.User.Username(), "***")
+		}
+	}
+	return u.String()
+}
+
+func envStr(name, def string) string {
+	if v, ok := os.LookupEnv("MEDIALINK_" + name); ok {
+		return v
+	}
+	return def
+}
+
+func envBool(name string, def bool) bool {
+	v, ok := os.LookupEnv("MEDIALINK_" + name)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
+}
+
+func envInt(name string, def int) (int, error) {
+	v, ok := os.LookupEnv("MEDIALINK_" + name)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 0, fmt.Errorf("MEDIALINK_%s must be an integer: %w", name, err)
+	}
+	return n, nil
+}
+
+func envInt64(name string, def int64) (int64, error) {
+	v, ok := os.LookupEnv("MEDIALINK_" + name)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("MEDIALINK_%s must be an integer: %w", name, err)
+	}
+	return n, nil
+}
+
+func envDuration(name string, def time.Duration) (time.Duration, error) {
+	v, ok := os.LookupEnv("MEDIALINK_" + name)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil {
+		return 0, fmt.Errorf("MEDIALINK_%s must be a duration: %w", name, err)
+	}
+	return d, nil
+}
+
+func envList(name string, def []string) []string {
+	v, ok := os.LookupEnv("MEDIALINK_" + name)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def
+	}
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

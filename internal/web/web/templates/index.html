@@ -1,0 +1,132 @@
+{{define "index"}}
+{{template "layout" .}}
+{{template "indexBody" .}}
+{{end}}
+
+{{define "indexBody"}}
+<section class="toolbar">
+  <form id="filter-form" class="filters">
+    <input id="f-q" type="search" placeholder="Search title, URL, notes…" autocomplete="off">
+    <select id="f-type" multiple size="1" title="Hold Ctrl/Cmd to select several">
+      <option value="book">book</option>
+      <option value="movie">movie</option>
+      <option value="tv_show">tv_show</option>
+      <option value="youtube_video">youtube_video</option>
+      <option value="article">article</option>
+      <option value="podcast">podcast</option>
+      <option value="audio">audio</option>
+      <option value="website">website</option>
+      <option value="other">other</option>
+    </select>
+    <select id="f-status" multiple size="1">
+      <option value="planned">planned</option>
+      <option value="in_progress">in_progress</option>
+      <option value="done">done</option>
+      <option value="archived">archived</option>
+    </select>
+    <label class="rating">
+      Rating
+      <input id="f-min-rating" type="number" min="1" max="5" step="1" placeholder="min">
+      <input id="f-max-rating" type="number" min="1" max="5" step="1" placeholder="max">
+    </label>
+    <select id="f-sort">
+      <option value="created_at">Newest</option>
+      <option value="updated_at">Recently changed</option>
+      <option value="title">Title A–Z</option>
+      <option value="rating">Rating</option>
+    </select>
+    <select id="f-order">
+      <option value="desc">Descending</option>
+      <option value="asc">Ascending</option>
+    </select>
+    <button id="f-apply" class="btn">Apply</button>
+  </form>
+  <div class="actions">
+    <button id="new-item" class="btn primary">+ New item</button>
+  </div>
+</section>
+
+<section class="list-section">
+  <div id="items" class="items">
+    <p class="skeleton"><em>Loading…</em></p>
+  </div>
+  <div id="load-more-wrap" class="load-more">
+    <button id="load-more" class="btn">Load more</button>
+  </div>
+</section>
+
+<!-- Create item modal -->
+<div id="create-modal" class="modal-overlay" hidden>
+  <div class="modal">
+    <div class="modal-header">
+      <h2>New item</h2>
+      <button class="icon-btn" data-close>×</button>
+    </div>
+    <form id="create-form" class="modal-body">
+      <input id="c-title" type="text" placeholder="Title" required>
+      <input id="c-url" type="url" placeholder="https://…" required>
+      <input id="c-media-type" type="text" placeholder="media_type (e.g. movie)" value="other">
+      <select id="c-status">
+        <option value="planned">planned</option>
+        <option value="in_progress">in_progress</option>
+        <option value="done">done</option>
+        <option value="archived">archived</option>
+      </select>
+      <input id="c-rating" type="number" min="1" max="5" step="1" placeholder="rating">
+      <input id="c-tags" type="text" placeholder="tags (comma separated)">
+      <textarea id="c-notes" placeholder="Notes"></textarea>
+      <textarea id="c-description" placeholder="Description"></textarea>
+      <textarea id="c-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>
+      <div class="modal-actions">
+        <button type="submit" class="btn primary">Create</button>
+        <button type="button" class="btn" data-close>Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Edit item modal -->
+<div id="edit-modal" class="modal-overlay" hidden>
+  <div class="modal">
+    <div class="modal-header">
+      <h2>Edit item</h2>
+      <button class="icon-btn" data-close>×</button>
+    </div>
+    <form id="edit-form" class="modal-body">
+      <input id="e-title" type="text" placeholder="Title" required>
+      <input id="e-url" type="url" placeholder="https://…" required>
+      <input id="e-media-type" type="text" placeholder="media_type (e.g. movie)" value="other">
+      <select id="e-status">
+        <option value="planned">planned</option>
+        <option value="in_progress">in_progress</option>
+        <option value="done">done</option>
+        <option value="archived">archived</option>
+      </select>
+      <input id="e-rating" type="number" min="1" max="5" step="1" placeholder="rating">
+      <div id="e-tags" class="tags-picker"></div>
+      <textarea id="e-notes" placeholder="Notes"></textarea>
+      <textarea id="e-description" placeholder="Description"></textarea>
+      <textarea id="e-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>
+      <div class="modal-actions">
+        <button type="submit" class="btn primary">Save</button>
+        <button type="button" class="btn" data-close>Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Delete confirm -->
+<div id="delete-modal" class="modal-overlay" hidden>
+  <div class="modal narrow">
+    <div class="modal-header"><h2>Delete item</h2></div>
+    <div class="modal-body">
+      <p>Are you sure you want to delete <strong id="delete-target"></strong>? This cannot be undone.</p>
+      <input id="delete-id" type="hidden">
+      <div class="modal-actions">
+        <button id="delete-confirm" class="btn danger">Delete</button>
+        <button class="btn" data-close>Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

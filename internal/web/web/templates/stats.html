@@ -1,0 +1,28 @@
+{{define "stats"}}
+{{template "layout" .}}
+{{template "statsBody" .}}
+{{end}}
+
+{{define "statsBody"}}
+<main id="stats-view" class="stats-view">
+  <p class="loading"><em>Loading stats…</em></p>
+  <section id="stats-summary" class="stats-summary" hidden>
+    <div class="stat-card">
+      <span class="stat-value" id="stat-total-items">0</span>
+      <span class="stat-label">Total items</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-value" id="stat-fetched">0</span>
+      <span class="stat-label">Fetched</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-value" id="stat-tags">0</span>
+      <span class="stat-label">Tags</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-value" id="stat-types">0</span>
+      <span class="stat-label">Media types</span>
+    </div>
+  </section>
+</main>
+{{end}}

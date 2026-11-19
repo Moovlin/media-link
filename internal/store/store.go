@@ -1,0 +1,43 @@
+// Package store defines the persistence contract used by the rest of the app.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/media-link/media-link/internal/model"
+)
+
+// Store is the full persistence surface of Media Link. Both the SQLite and
+// Postgres backends implement it.
+type Store interface {
+	Close() error
+	Ping(ctx context.Context) error
+
+	CreateItem(ctx context.Context, item *model.Item) error
+	GetItem(ctx context.Context, id string) (*model.Item, error)
+	UpdateItem(ctx context.Context, item *model.Item) error
+	DeleteItem(ctx context.Context, id string) (bool, error)
+	ListItems(ctx context.Context, filter model.ItemFilter) (*model.Page[model.Item], error)
+
+	ListTags(ctx context.Context) ([]model.TagWithCount, error)
+	GetTag(ctx context.Context, id string) (*model.Tag, error)
+	CreateTag(ctx context.Context, name string) (*model.Tag, error)
+	RenameTag(ctx context.Context, id, name string) (*model.Tag, error)
+	DeleteTag(ctx context.Context, id string) (bool, error)
+
+	CreateToken(ctx context.Context, token *model.Token) error
+	GetTokenByHash(ctx context.Context, hash string) (*model.Token, error)
+	ListTokens(ctx context.Context) ([]model.Token, error)
+	RevokeToken(ctx context.Context, id string) (bool, error)
+	TouchToken(ctx context.Context, id string, at time.Time) error
+
+	Stats(ctx context.Context) (*model.Stats, error)
+}
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("not found")
+
+// IsNotFound reports whether err means a row was not found.
+func IsNotFound(err error) bool { return errors.Is(err, ErrNotFound) }

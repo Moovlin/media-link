@@ -1,0 +1,106 @@
+/* Media Link API client. Talks to the JSON API using the token stored in
+   localStorage. Every request is prefixed with the configured API base and
+   carries the bearer token for the current session. */
+(function () {
+  var STORAGE_KEY = "medialink-token";
+  var MEDIA_LINK = window.MediaLink || {};
+  var API_BASE = MEDIA_LINK.APIBase || "";
+  var BASE_PATH = MEDIA_LINK.UIBase || "";
+
+  function token() {
+    return localStorage.getItem(STORAGE_KEY) || "";
+  }
+
+  function apiPath(path) {
+    return BASE_PATH + API_BASE + path;
+  }
+
+  async function request(path, opts) {
+    opts = opts || {};
+    var method = opts.method || "GET";
+    var headers = Object.assign({}, opts.headers);
+    var body = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+    var t = token();
+    if (t) {
+      headers["Authorization"] = "Bearer " + t;
+    }
+    var res = await fetch(apiPath(path), {
+      method: method,
+      headers: headers,
+      body: body,
+    });
+    var ct = res.headers.get("content-type") || "";
+    var text = await res.text();
+    var data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        /* non-JSON response; leave data null */
+      }
+    }
+    return { ok: res.ok, status: res.status, data: data, text: text };
+  }
+
+  window.MediaLinkAPI = {
+    me: function () {
+      return request("/me");
+    },
+    listItems: function (params) {
+      params = params || {};
+      var q = new URLSearchParams();
+      var self = this;
+      Object.keys(params).forEach(function (k) {
+        var v = params[k];
+        if (v === undefined || v === null || v === "") {
+          return;
+        }
+        if (k === "type" || k === "tag" || k === "status") {
+          if (Array.isArray(v) && v.length) {
+            q.set(k, v.join(","));
+          }
+        } else {
+          q.set(k, v);
+        }
+      });
+      return request("/items?" + q.toString());
+    },
+    getItem: function (id) {
+      return request("/items/" + encodeURIComponent(id));
+    },
+    createItem: function (body) {
+      return request("/items", { method: "POST", body: body });
+    },
+    replaceItem: function (id, body) {
+      return request("/items/" + encodeURIComponent(id), { method: "PUT", body: body });
+    },
+    patchItem: function (id, body) {
+      return request("/items/" + encodeURIComponent(id), { method: "PATCH", body: body });
+    },
+    deleteItem: function (id) {
+      return request("/items/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    listTags: function () {
+      return request("/tags");
+    },
+    createTag: function (name) {
+      return request("/tags", { method: "POST", body: { name: name } });
+    },
+    renameTag: function (id, name) {
+      return request("/tags/" + encodeURIComponent(id), { method: "PATCH", body: { name: name } });
+    },
+    deleteTag: function (id) {
+      return request("/tags/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    fetchMetadata: function (body) {
+      return request("/metadata/fetch", { method: "POST", body: body });
+    },
+    stats: function () {
+      return request("/stats");
+    },
+  };
+
+  window.MediaLinkToken = function () {
+    return token();
+  };
+})();

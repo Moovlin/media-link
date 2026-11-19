@@ -1,0 +1,270 @@
+// Package dto defines API request bodies and their validation rules.
+package dto
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// Optional distinguishes an absent JSON field from an explicit null, which
+// matters for PATCH requests that need to clear a rating or metadata.
+type Optional[T any] struct {
+	Set   bool
+	Value T
+}
+
+func (o *Optional[T]) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		var zero T
+		o.Value = zero
+		return nil
+	}
+	return json.Unmarshal(data, &o.Value)
+}
+
+// ValidationError carries per-field validation messages.
+type ValidationError struct {
+	Fields map[string]string
+}
+
+func (e *ValidationError) Error() string {
+	parts := make([]string, 0, len(e.Fields))
+	for field, message := range e.Fields {
+		parts = append(parts, field+": "+message)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// Combine returns a ValidationError when any message was recorded.
+func Combine(fields map[string]string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return &ValidationError{Fields: fields}
+}
+
+// CreateItemRequest is the body of POST and PUT /items.
+type CreateItemRequest struct {
+	Title     string         `json:"title"`
+	URL       string         `json:"url"`
+	MediaType string         `json:"media_type"`
+	Status    string         `json:"status"`
+	Rating    *int           `json:"rating"`
+	Notes     string         `json:"notes"`
+	Tags      []string       `json:"tags"`
+	Metadata  map[string]any `json:"metadata"`
+}
+
+// PatchItemRequest is the body of PATCH /items/{id}.
+type PatchItemRequest struct {
+	Title     Optional[string]         `json:"title"`
+	URL       Optional[string]         `json:"url"`
+	MediaType Optional[string]         `json:"media_type"`
+	Status    Optional[string]         `json:"status"`
+	Rating    Optional[*int]           `json:"rating"`
+	Notes     Optional[string]         `json:"notes"`
+	Tags      Optional[[]string]       `json:"tags"`
+	Metadata  Optional[map[string]any] `json:"metadata"`
+}
+
+// CreateTagRequest is the body of POST /tags.
+type CreateTagRequest struct {
+	Name string `json:"name"`
+}
+
+// FetchMetadataRequest is the body of POST /metadata/fetch.
+type FetchMetadataRequest struct {
+	URL    string `json:"url"`
+	ItemID string `json:"item_id"`
+}
+
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// ValidateURL requires an absolute http(s) URL.
+func ValidateURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("is required")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", errors.New("must be an absolute http or https URL")
+	}
+	return parsed.String(), nil
+}
+
+// ValidateMediaType normalizes and checks a media type slug.
+func ValidateMediaType(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return "other", nil
+	}
+	if len(value) > 40 || !slugPattern.MatchString(value) {
+		return "", errors.New("must be a lowercase slug of at most 40 characters")
+	}
+	return value, nil
+}
+
+// ValidateStatus normalizes and checks an item status.
+func ValidateStatus(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "planned", nil
+	}
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "planned", "in_progress", "done", "archived":
+		return value, nil
+	default:
+		return "", errors.New("must be planned, in_progress, done or archived")
+	}
+}
+
+// ValidateRating checks the 1-5 rating range.
+func ValidateRating(rating *int) error {
+	if rating != nil && (*rating < 1 || *rating > 5) {
+		return errors.New("must be between 1 and 5")
+	}
+	return nil
+}
+
+// NormalizeTags trims, lowercases, deduplicates and bounds a tag list.
+func NormalizeTags(values []string) ([]string, error) {
+	if len(values) > 50 {
+		return nil, errors.New("at most 50 tags are allowed")
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		tag := strings.ToLower(strings.TrimSpace(value))
+		if tag == "" {
+			continue
+		}
+		if len(tag) > 40 {
+			return nil, errors.New("tag names must be at most 40 characters")
+		}
+		if !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	return out, nil
+}
+
+// ValidateMetadata bounds the free-form metadata object.
+func ValidateMetadata(metadata map[string]any) error {
+	if len(metadata) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return errors.New("must be JSON-serializable")
+	}
+	if len(encoded) > 16<<10 {
+		return errors.New("must be at most 16 KiB")
+	}
+	return nil
+}
+
+// ValidateCreate checks a create/replace request.
+func ValidateCreate(req *CreateItemRequest) (string, string, string, []string, error) {
+	fields := map[string]string{}
+
+	itemURL, err := ValidateURL(req.URL)
+	if err != nil {
+		fields["url"] = err.Error()
+	}
+	if strings.TrimSpace(req.Title) == "" {
+		fields["title"] = "is required"
+	} else if len(req.Title) > 500 {
+		fields["title"] = "must be at most 500 characters"
+	}
+	if len(req.Notes) > 20000 {
+		fields["notes"] = "must be at most 20000 characters"
+	}
+
+	mediaType, err := ValidateMediaType(req.MediaType)
+	if err != nil {
+		fields["media_type"] = err.Error()
+	}
+	status, err := ValidateStatus(req.Status)
+	if err != nil {
+		fields["status"] = err.Error()
+	}
+	if err := ValidateRating(req.Rating); err != nil {
+		fields["rating"] = err.Error()
+	}
+	tags, err := NormalizeTags(req.Tags)
+	if err != nil {
+		fields["tags"] = err.Error()
+	}
+	if err := ValidateMetadata(req.Metadata); err != nil {
+		fields["metadata"] = err.Error()
+	}
+	return itemURL, mediaType, status, tags, Combine(fields)
+}
+
+// ValidateTag checks a tag name.
+func ValidateTag(name string) (string, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "", errors.New("name is required")
+	}
+	if len(name) > 40 {
+		return "", errors.New("name must be at most 40 characters")
+	}
+	if !slugPattern.MatchString(name) && !strings.ContainsAny(name, " .") {
+		return "", errors.New("name must contain letters, numbers, spaces, dots, dashes or underscores")
+	}
+	return name, nil
+}
+
+// ParseListFilters validates and normalizes list query parameters.
+func ParseListFilters(values url.Values) (map[string]any, error) {
+	fields := map[string]string{}
+	result := map[string]any{}
+
+	limit := 20
+	if raw := values.Get("limit"); raw != "" {
+		if _, err := fmt.Sscan(raw, &limit); err != nil || limit < 1 || limit > 100 {
+			fields["limit"] = "must be between 1 and 100"
+		}
+	}
+	result["limit"] = limit
+
+	sort := strings.ToLower(values.Get("sort"))
+	if sort == "" {
+		sort = "created_at"
+	}
+	switch sort {
+	case "created_at", "updated_at", "title", "rating":
+	default:
+		fields["sort"] = "must be created_at, updated_at, title or rating"
+	}
+	result["sort"] = sort
+
+	order := strings.ToLower(values.Get("order"))
+	if order == "" {
+		order = "desc"
+	}
+	if order != "asc" && order != "desc" {
+		fields["order"] = "must be asc or desc"
+	}
+	result["order"] = order
+
+	for _, name := range []string{"min_rating", "max_rating"} {
+		if raw := values.Get(name); raw != "" {
+			var rating int
+			if _, err := fmt.Sscan(raw, &rating); err != nil || rating < 1 || rating > 5 {
+				fields[name] = "must be between 1 and 5"
+			} else {
+				result[name] = rating
+			}
+		}
+	}
+	return result, Combine(fields)
+}

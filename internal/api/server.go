@@ -1,0 +1,151 @@
+// Package api wires the HTTP router, auth middleware and handlers together.
+package api
+
+import (
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/media-link/media-link/internal/api/handlers"
+	"github.com/media-link/media-link/internal/auth"
+	"github.com/media-link/media-link/internal/config"
+	"github.com/media-link/media-link/internal/httpx"
+	"github.com/media-link/media-link/internal/metadata"
+	"github.com/media-link/media-link/internal/store"
+	"github.com/media-link/media-link/internal/web"
+)
+
+// Version can be overridden at build time with -ldflags.
+var Version = "dev"
+
+// Server owns the top-level HTTP handler.
+type Server struct {
+	Handler http.Handler
+}
+
+// New builds the HTTP handler tree.
+func New(
+	cfg *config.Config,
+	st store.Store,
+	fetcher metadata.Fetcher,
+	authenticator *auth.Authenticator,
+	logger *slog.Logger,
+) (*Server, error) {
+	h := handlers.New(st, fetcher, cfg, logger)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := st.Ping(r.Context()); err != nil {
+			httpx.WriteProblem(w, http.StatusServiceUnavailable, "Not ready", "The database is unavailable")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"version":         Version,
+			"database":        cfg.DBDriver,
+			"auth_strategies": cfg.AuthStrategies,
+			"metadata_fetch":  !h.FetchMetadataDisabled(),
+			"ui_base_path":    cfg.UIBasePath,
+		})
+	})
+
+	protected := http.NewServeMux()
+	protected.HandleFunc("POST /api/v1/items", h.CreateItem)
+	protected.HandleFunc("GET /api/v1/items", h.ListItems)
+	protected.HandleFunc("GET /api/v1/items/{id}", h.GetItem)
+	protected.HandleFunc("PUT /api/v1/items/{id}", h.ReplaceItem)
+	protected.HandleFunc("PATCH /api/v1/items/{id}", h.PatchItem)
+	protected.HandleFunc("DELETE /api/v1/items/{id}", h.DeleteItem)
+	protected.HandleFunc("GET /api/v1/tags", h.ListTags)
+	protected.HandleFunc("POST /api/v1/tags", h.CreateTag)
+	protected.HandleFunc("PATCH /api/v1/tags/{id}", h.RenameTag)
+	protected.HandleFunc("DELETE /api/v1/tags/{id}", h.DeleteTag)
+	protected.HandleFunc("POST /api/v1/metadata/fetch", h.FetchMetadata)
+	protected.HandleFunc("GET /api/v1/me", h.Me)
+
+	statsHandler := http.HandlerFunc(h.GetStats)
+	if cfg.StatsPublic {
+		mux.Handle("GET /api/v1/stats", statsHandler)
+	} else {
+		protected.Handle("GET /api/v1/stats", statsHandler)
+	}
+
+	mux.Handle("/api/v1/", authenticator.Middleware(protected))
+
+	// Embed the web assets and mount the UI + static files. Assets are
+	// referenced with absolute /static/... paths so they load under any base
+	// path; only API calls need the optional prefix (applied below).
+	ui, err := web.New(cfg, Version)
+	if err != nil {
+		return nil, err
+	}
+	uiMux := http.NewServeMux()
+	uiMux.Handle("/", ui)
+
+	rootFS, err := subFS(web.WebFS, "web/static")
+	if err != nil {
+		return nil, err
+	}
+	staticFS := http.FS(rootFS)
+	mux.Handle("/static/", http.StripPrefix("/static", http.FileServer(staticFS)))
+	mux.Handle("/", uiMux)
+	handler := requestLogger(logger, mux)
+	if cfg.UIBasePath != "" {
+		handler = wrapBasePrefix(cfg.UIBasePath, handler)
+	}
+	return &Server{Handler: handler}, nil
+}
+
+// subFS returns a sub-filesystem rooted at root.
+func subFS(whole fs.FS, root string) (fs.FS, error) {
+	return fs.Sub(whole, root)
+}
+
+// wrapBasePrefix serves next under a path prefix (e.g. "/app"). Requests
+// without the prefix still match, so the app works at the origin root by default.
+func wrapBasePrefix(base string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, base) {
+			p = strings.TrimPrefix(p, base)
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = p
+		r2.URL.RawPath = ""
+		next.ServeHTTP(w, r2)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			return
+		}
+		logger.Info("request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", recorder.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}

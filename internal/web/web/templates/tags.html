@@ -1,0 +1,38 @@
+{{define "tags"}}
+{{template "layout" .}}
+{{template "tagsBody" .}}
+{{end}}
+
+{{define "tagsBody"}}
+<section class="toolbar">
+  <div class="actions">
+    <button id="new-tag" class="btn primary">+ New tag</button>
+  </div>
+</section>
+
+<section class="list-section">
+  <table class="tags-table">
+    <thead>
+      <tr><th>Tag</th><th class="count">Items</th><th class="actions"></th></tr>
+    </thead>
+    <tbody id="tags-body">
+      <tr><td colspan="3" class="loading"><em>Loading tags…</em></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- New/rename tag modal -->
+<div id="tag-modal" class="modal-overlay" hidden>
+  <div class="modal">
+    <div class="modal-header"><h2 id="tag-modal-title">New tag</h2></div>
+    <form id="tag-form" class="modal-body">
+      <input id="tag-name" type="text" placeholder="Tag name" required>
+      <input id="tag-id" type="hidden">
+      <div class="modal-actions">
+        <button type="submit" class="btn primary">Save</button>
+        <button type="button" class="btn" data-close>Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{end}}

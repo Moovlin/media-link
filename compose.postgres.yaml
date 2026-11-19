@@ -1,0 +1,39 @@
+# Opt-in Postgres override. Usage:
+#   POSTGRES_USER=medialink POSTGRES_PASSWORD=... \
+#   docker compose -f compose.yaml -f compose.postgres.yaml up -d
+#
+# For a cloud database, skip the postgres service and set MEDIALINK_DB_DRIVER
+# plus MEDIALINK_PG_URL (or the discrete MEDIALINK_PG_* variables) in .env.
+services:
+  medialink:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MEDIALINK_DB_DRIVER: postgres
+      MEDIALINK_DB_DSN: ""
+      MEDIALINK_PG_HOST: ${MEDIALINK_PG_HOST:-postgres}
+      MEDIALINK_PG_PORT: ${MEDIALINK_PG_PORT:-5432}
+      MEDIALINK_PG_DATABASE: ${POSTGRES_DB:-medialink}
+      MEDIALINK_PG_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      MEDIALINK_PG_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      MEDIALINK_PG_SSLMODE: ${MEDIALINK_PG_SSLMODE:-disable}
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: medialink-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-medialink}
+    volumes:
+      - medialink-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-medialink}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  medialink-pg-data:

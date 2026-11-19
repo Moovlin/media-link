@@ -1,0 +1,113 @@
+// Package web renders the Media Link web UI from embedded templates. The UI is
+// server-rendered with htmx for partial updates; it talks to the JSON API.
+package web
+
+import (
+	"embed"
+	"encoding/json"
+	"html/template"
+	"net/http"
+
+	"github.com/media-link/media-link/internal/auth"
+	"github.com/media-link/media-link/internal/config"
+)
+
+//go:embed web
+var WebFS embed.FS
+
+// ServeHTTP satisfies http.Handler by delegating to Serve.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.Serve(w, r)
+}
+
+// UIConfig is the small slice of server state the client needs at runtime.
+type UIConfig struct {
+	APIBase    string // base URL for API calls, e.g. "/api/v1" or "/app/api/v1"
+	UIBase     string // base path, e.g. "/app" (empty at the origin root)
+	ShowSignIn bool   // true when the token auth strategy is available
+	MetaFetch  bool   // whether metadata fetching is enabled
+	Version    string
+}
+
+// Handler renders UI pages and dispatches to sub-templates.
+type Handler struct {
+	templates *template.Template
+	cfg       UIConfig
+}
+
+// New builds the UI handler from configuration.
+func New(cfg *config.Config, version string) (*Handler, error) {
+	funcs := template.FuncMap{
+		// js serializes a value as a JS literal. Strings are emitted as-is;
+		// structs/objects are JSON-encoded (used for the MediaLink client config).
+		"js": func(v any) template.JS {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return template.JS(`{}`)
+			}
+			return template.JS(string(b))
+		},
+		"css": func(s string) template.CSS { return template.CSS(s) },
+	}
+	t, err := template.New("").Funcs(funcs).ParseFS(WebFS, "web/templates/*.html")
+	if err != nil {
+		return nil, err
+	}
+	h := &Handler{
+		templates: t,
+		cfg: UIConfig{
+			APIBase:    cfg.UIBasePath + "/api/v1",
+			UIBase:     cfg.UIBasePath,
+			ShowSignIn: cfg.HasTokenAuth(),
+			MetaFetch:  cfg.MetadataFetchEnabled,
+			Version:    version,
+		},
+	}
+	return h, nil
+}
+
+// Serve renders a page based on the (base-path-stripped) request path.
+func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
+	// Pages are defined as {{define}} blocks whose names are the template
+	// entry points (index, item, tags, stats, session). We execute the define
+	// name rather than the file name: a page file is a collection of define
+	// blocks, and html/template emits only whitespace when executed by file name.
+	switch r.URL.Path {
+	case "/":
+		h.render(w, r, "index")
+	case "/item/":
+		// /item/{id} detail page. The concrete id is filled in client-side via
+		// the API; unknown shapes fall through to the client's loading state.
+		h.render(w, r, "item")
+	case "/tags":
+		h.render(w, r, "tags")
+	case "/stats":
+		h.render(w, r, "stats")
+	case "/session":
+		h.render(w, r, "session")
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string) {
+	p, _ := auth.FromContext(r.Context())
+	titles := map[string]string{
+		"index":   "Media Link",
+		"item":    "Item",
+		"tags":    "Tags",
+		"stats":   "Stats",
+		"session": "Sign in",
+	}
+	data := map[string]any{
+		"Title":     titles[name],
+		"Active":    r.URL.Path,
+		"Principal": p,
+		"BrandText": "🔗 Media Link",
+		"MediaLink": h.cfg,
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := h.templates.ExecuteTemplate(w, name, data); err != nil {
+		http.Error(w, "internal error rendering "+name+": "+err.Error(), http.StatusInternalServerError)
+	}
+}

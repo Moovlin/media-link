@@ -1,0 +1,434 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/media-link/media-link/internal/api"
+	"github.com/media-link/media-link/internal/auth"
+	"github.com/media-link/media-link/internal/config"
+	"github.com/media-link/media-link/internal/metadata"
+	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/store"
+	"github.com/media-link/media-link/internal/store/opener"
+)
+
+type testEnv struct {
+	handler http.Handler
+	store   store.Store
+	token   string
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{
+		DBDriver:             "sqlite",
+		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
+		AuthStrategies:       []string{"token"},
+		MetadataFetchEnabled: false,
+		MetadataFetchTimeout: time.Second,
+		MetadataMaxBodyBytes: 1 << 20,
+	}
+	st, err := opener.Open(context.Background(), cfg, logger)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	raw, hash, prefix, err := auth.Generate()
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	if err := st.CreateToken(context.Background(), &model.Token{
+		Name: "test", Prefix: prefix, TokenHash: hash, Scopes: []string{"read", "write"},
+	}); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	fetcher := metadata.New(cfg, logger)
+	server, err := api.New(cfg, st, fetcher, auth.New(st, cfg, logger), logger)
+	if err != nil {
+		t.Fatalf("build server: %v", err)
+	}
+	handler := server.Handler
+	return &testEnv{handler: handler, store: st, token: raw}
+}
+
+func (e *testEnv) do(t *testing.T, method, path, body string, authorized bool) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if authorized {
+		req.Header.Set("Authorization", "Bearer "+e.token)
+	}
+	recorder := httptest.NewRecorder()
+	e.handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func decode[T any](t *testing.T, recorder *httptest.ResponseRecorder) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(recorder.Body.Bytes(), &value); err != nil {
+		t.Fatalf("decode response %q: %v", recorder.Body.String(), err)
+	}
+	return value
+}
+
+func TestAuthRequired(t *testing.T) {
+	env := newTestEnv(t)
+	if got := env.do(t, http.MethodGet, "/api/v1/items", "", false).Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", got)
+	}
+	if got := env.do(t, http.MethodGet, "/api/v1/items", "", true).Code; got != http.StatusOK {
+		t.Fatalf("authorized status = %d, want 200", got)
+	}
+}
+
+func TestItemLifecycle(t *testing.T) {
+	env := newTestEnv(t)
+
+	created := env.do(t, http.MethodPost, "/api/v1/items", `{
+		"title":"Dune", "url":"https://example.com/dune", "media_type":"BOOK",
+		"status":"done", "rating":5, "tags":["Sci-Fi"," sci-fi ","books"]
+	}`, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	item := decode[model.Item](t, created)
+	if item.MediaType != "book" || item.Status != "done" {
+		t.Fatalf("normalization failed: %+v", item)
+	}
+	if item.CreatedAt == "" {
+		t.Fatal("create response is missing created_at")
+	}
+	if len(item.Tags) != 2 || item.Tags[0] != "books" || item.Tags[1] != "sci-fi" {
+		t.Fatalf("tags = %#v", item.Tags)
+	}
+
+	got := env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true)
+	if got.Code != http.StatusOK {
+		t.Fatalf("get status = %d", got.Code)
+	}
+	if decode[model.Item](t, got).Title != "Dune" {
+		t.Fatal("get returned wrong item")
+	}
+
+	patched := env.do(t, http.MethodPatch, "/api/v1/items/"+item.ID, `{"rating":null,"notes":"re-read"}`, true)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch status = %d: %s", patched.Code, patched.Body.String())
+	}
+	updated := decode[model.Item](t, patched)
+	if updated.Rating != nil || updated.Notes != "re-read" {
+		t.Fatalf("patch result = %+v", updated)
+	}
+
+	replaced := env.do(t, http.MethodPut, "/api/v1/items/"+item.ID, `{
+		"title":"Dune Messiah", "url":"https://example.com/dune-messiah"
+	}`, true)
+	if replaced.Code != http.StatusOK {
+		t.Fatalf("replace status = %d: %s", replaced.Code, replaced.Body.String())
+	}
+	replacedItem := decode[model.Item](t, replaced)
+	if replacedItem.Title != "Dune Messiah" {
+		t.Fatal("replace returned wrong title")
+	}
+	if replacedItem.CreatedAt != item.CreatedAt {
+		t.Fatalf("replace lost created_at: %q != %q", replacedItem.CreatedAt, item.CreatedAt)
+	}
+
+	if code := env.do(t, http.MethodDelete, "/api/v1/items/"+item.ID, "", true).Code; code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", code)
+	}
+	if code := env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true).Code; code != http.StatusNotFound {
+		t.Fatalf("get after delete status = %d", code)
+	}
+}
+
+func TestValidation(t *testing.T) {
+	env := newTestEnv(t)
+	cases := []string{
+		`{"title":"", "url":"https://example.com"}`,
+		`{"title":"x", "url":"not-a-url"}`,
+		`{"title":"x", "url":"https://example.com", "rating":9}`,
+		`{"title":"x", "url":"https://example.com", "media_type":"Bad Type"}`,
+	}
+	for _, body := range cases {
+		if code := env.do(t, http.MethodPost, "/api/v1/items", body, true).Code; code != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400", body, code)
+		}
+	}
+}
+
+func TestListFiltersAndPagination(t *testing.T) {
+	env := newTestEnv(t)
+	items := []string{
+		`{"title":"Alpha", "url":"https://example.com/a", "media_type":"book", "status":"done", "rating":5, "tags":["fav"]}`,
+		`{"title":"Beta", "url":"https://example.com/b", "media_type":"movie", "status":"planned", "tags":["fav"]}`,
+		`{"title":"Gamma", "url":"https://example.com/c", "media_type":"book", "status":"done", "rating":3, "tags":["later"]}`,
+		`{"title":"Delta", "url":"https://example.com/d", "media_type":"article", "status":"done", "rating":4}`,
+	}
+	for _, body := range items {
+		if code := env.do(t, http.MethodPost, "/api/v1/items", body, true).Code; code != http.StatusCreated {
+			t.Fatalf("create failed: %d", code)
+		}
+	}
+
+	filtered := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet,
+		"/api/v1/items?type=book&status=done&tag=fav&min_rating=4", "", true))
+	if len(filtered.Items) != 1 || filtered.Items[0].Title != "Alpha" {
+		t.Fatalf("filtered = %+v", filtered.Items)
+	}
+
+	searched := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items?q=delta", "", true))
+	if len(searched.Items) != 1 || searched.Items[0].Title != "Delta" {
+		t.Fatalf("search = %+v", searched.Items)
+	}
+	wildcard := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items?q=%25", "", true))
+	if len(wildcard.Items) != 0 {
+		t.Fatalf("literal %% search should match nothing, got %+v", wildcard.Items)
+	}
+
+	seen := map[string]bool{}
+	cursor := ""
+	total := 0
+	for {
+		path := "/api/v1/items?limit=2&sort=title&order=asc"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		page := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, path, "", true))
+		for _, item := range page.Items {
+			if seen[item.ID] {
+				t.Fatalf("duplicate item %s", item.ID)
+			}
+			seen[item.ID] = true
+			total++
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+		if cursor == "" {
+			t.Fatal("has_more without cursor")
+		}
+	}
+	if total != 4 {
+		t.Fatalf("paginated total = %d, want 4", total)
+	}
+}
+
+func TestTagsAndStats(t *testing.T) {
+	env := newTestEnv(t)
+	for _, body := range []string{
+		`{"title":"A", "url":"https://example.com/a", "media_type":"book", "status":"done", "rating":4, "tags":["one"]}`,
+		`{"title":"B", "url":"https://example.com/b", "media_type":"movie", "status":"planned", "rating":2, "tags":["one","two"]}`,
+	} {
+		if code := env.do(t, http.MethodPost, "/api/v1/items", body, true).Code; code != http.StatusCreated {
+			t.Fatalf("create failed: %d", code)
+		}
+	}
+
+	tags := decode[[]model.TagWithCount](t, env.do(t, http.MethodGet, "/api/v1/tags", "", true))
+	if len(tags) != 2 || tags[0].Name != "one" || tags[0].ItemCount != 2 {
+		t.Fatalf("tags = %+v", tags)
+	}
+
+	stats := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats", "", true))
+	if stats.TotalItems != 2 || stats.TotalTags != 2 || stats.RatedItems != 2 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if stats.AverageRating < 2.9 || stats.AverageRating > 3.1 {
+		t.Fatalf("average rating = %f", stats.AverageRating)
+	}
+	if len(stats.ByType) != 2 || len(stats.ByStatus) != 2 || len(stats.ByTag) != 2 {
+		t.Fatalf("stats buckets = %+v", stats)
+	}
+
+	tagID := tags[0].ID
+	if code := env.do(t, http.MethodPatch, "/api/v1/tags/"+tagID, `{"name":"renamed"}`, true).Code; code != http.StatusOK {
+		t.Fatalf("rename tag status = %d", code)
+	}
+	if code := env.do(t, http.MethodDelete, "/api/v1/tags/"+tagID, "", true).Code; code != http.StatusNoContent {
+		t.Fatalf("delete tag status = %d", code)
+	}
+}
+
+func TestHealthEndpointsArePublic(t *testing.T) {
+	env := newTestEnv(t)
+	for _, path := range []string{"/healthz", "/readyz", "/version"} {
+		if code := env.do(t, http.MethodGet, path, "", false).Code; code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, code)
+		}
+	}
+}
+
+func TestMeEndpoint(t *testing.T) {
+	env := newTestEnv(t)
+
+	if code := env.do(t, http.MethodGet, "/api/v1/me", "", false).Code; code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized /me status = %d, want 401", code)
+	}
+	got := env.do(t, http.MethodGet, "/api/v1/me", "", true)
+	if got.Code != http.StatusOK {
+		t.Fatalf("authorized /me status = %d, want 200: %s", got.Code, got.Body.String())
+	}
+	var me struct {
+		Subject string   `json:"subject"`
+		Source  string   `json:"source"`
+		Scopes  []string `json:"scopes"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode /me: %v", err)
+	}
+	if me.Subject != "" {
+		t.Errorf("subject = %q, want empty (token has no subject)", me.Subject)
+	}
+	if me.Source != "token" {
+		t.Errorf("source = %q, want token", me.Source)
+	}
+	if len(me.Scopes) != 2 || me.Scopes[0] != "read" || me.Scopes[1] != "write" {
+		t.Errorf("scopes = %v", me.Scopes)
+	}
+}
+
+func TestTagIDsOnItems(t *testing.T) {
+	env := newTestEnv(t)
+	body := `{"title":"T","url":"https://example.com/t","media_type":"book","status":"done","rating":5,"tags":["alpha","beta"]}`
+	created := env.do(t, http.MethodPost, "/api/v1/items", body, true)
+
+	var item model.Item
+	if err := json.Unmarshal(created.Body.Bytes(), &item); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if len(item.TagIDs) != 2 {
+		t.Fatalf("create tag_ids = %v, want 2 entries", item.TagIDs)
+	}
+
+	got := env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true)
+	var gotItem model.Item
+	if err := json.Unmarshal(got.Body.Bytes(), &gotItem); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if len(gotItem.TagIDs) != 2 || len(gotItem.Tags) != 2 {
+		t.Fatalf("get tag_ids/tags = %+v, want 2 each", gotItem)
+	}
+
+	// Filtering by tag must also return tag_ids.
+	filtered := env.do(t, http.MethodGet, "/api/v1/items?tag=alpha", "", true)
+	var page model.Page[model.Item]
+	if err := json.Unmarshal(filtered.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode filtered response: %v", err)
+	}
+	if len(page.Items) != 1 || len(page.Items[0].TagIDs) != 2 {
+		t.Fatalf("filtered tag_ids = %+v", page.Items[0].TagIDs)
+	}
+}
+
+// TestBasePathRouting verifies the UI is served under a base path prefix and
+// that requests without the prefix still work (Cloudflare subpath deployment).
+func TestBasePathRouting(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{
+		DBDriver:             "sqlite",
+		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
+		AuthStrategies:       []string{"token"},
+		MetadataFetchEnabled: false,
+		UIBasePath:           "/app",
+	}
+	st, err := opener.Open(context.Background(), cfg, logger)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	raw, hash, prefix, err := auth.Generate()
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	if err := st.CreateToken(context.Background(), &model.Token{
+		Name: "test", Prefix: prefix, TokenHash: hash, Scopes: []string{"read", "write"},
+	}); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	srv, err := api.New(cfg, st, metadata.New(cfg, logger), auth.New(st, cfg, logger), logger)
+	if err != nil {
+		t.Fatalf("build server: %v", err)
+	}
+	h := srv.Handler
+
+	// With prefix: /app/session renders the sign-in page.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/app/session", nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /app/session: status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "medialink token create") {
+		t.Errorf("expected sign-in form under base path, got %q", rec.Body.String())
+	}
+
+	// With prefix: /app/tags renders the tags page.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/tags", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Loading tags") {
+		t.Errorf("expected tags page under base path, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Without prefix: /session still works at the origin root.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/session", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Sign in") {
+		t.Errorf("expected sign-in page without prefix, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// API calls under the prefix still resolve.
+	rec = httptest.NewRecorder()
+	meReq := httptest.NewRequest(http.MethodGet, "/app/api/v1/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+raw)
+	h.ServeHTTP(rec, meReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /app/api/v1/me: status = %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestStaticAssetsServed verifies the embedded CSS/JS files actually resolve
+// at /static/*. The HTML template only asserts the link tags exist; without
+// this test a broken embedded path silently 404s every stylesheet and script.
+func TestStaticAssetsServed(t *testing.T) {
+	env := newTestEnv(t)
+
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/static/css/app.css", ":root"},
+		{"/static/js/app.js", "Media Link web UI logic"},
+	}
+	for _, tc := range cases {
+		rec := env.do(t, http.MethodGet, tc.path, "", false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status = %d", tc.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("GET %s: expected %q in body", tc.path, tc.want)
+		}
+	}
+}

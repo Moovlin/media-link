@@ -1,0 +1,101 @@
+// Package model contains the domain types shared by the store, API and auth
+// layers. Timestamps are RFC3339Nano strings in UTC so both SQLite and
+// Postgres can store them as plain TEXT.
+package model
+
+// Item is a saved link to an arbitrary piece of media.
+type Item struct {
+	ID           string         `json:"id"`
+	Title        string         `json:"title"`
+	URL          string         `json:"url"`
+	MediaType    string         `json:"media_type"`
+	Status       string         `json:"status"`
+	Rating       *int           `json:"rating"`
+	Notes        string         `json:"notes"`
+	Description  string         `json:"description"`
+	ThumbnailURL string         `json:"thumbnail_url"`
+	Metadata     map[string]any `json:"metadata"`
+	FetchedAt    *string        `json:"fetched_at"`
+	CreatedAt    string         `json:"created_at"`
+	UpdatedAt    string         `json:"updated_at"`
+	Tags         []string       `json:"tags"`
+	TagIDs       []string       `json:"tag_ids"`
+}
+
+// Tag is a normalized label attached to items.
+type Tag struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+}
+
+// TagWithCount adds usage information to a tag.
+type TagWithCount struct {
+	Tag
+	ItemCount int `json:"item_count"`
+}
+
+// Token is an API credential. TokenHash is never serialized.
+type Token struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Prefix     string   `json:"prefix"`
+	Subject    string   `json:"subject"`
+	Scopes     []string `json:"scopes"`
+	CreatedAt  string   `json:"created_at"`
+	LastUsedAt *string  `json:"last_used_at"`
+	RevokedAt  *string  `json:"revoked_at"`
+
+	TokenHash string `json:"-"`
+}
+
+// CountByValue is one bucket in a statistics response.
+type CountByValue struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// Stats is the response of the statistics endpoint.
+type Stats struct {
+	TotalItems     int            `json:"total_items"`
+	TotalTags      int            `json:"total_tags"`
+	ByType         []CountByValue `json:"by_type"`
+	ByStatus       []CountByValue `json:"by_status"`
+	ByTag          []CountByValue `json:"by_tag"`
+	AverageRating  float64        `json:"average_rating"`
+	RatedItems     int            `json:"rated_items"`
+	AddedLast7Days int            `json:"added_last_7_days"`
+	AddedLast30Day int            `json:"added_last_30_days"`
+}
+
+// Page is a cursor-paginated list result.
+type Page[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	HasMore    bool   `json:"has_more"`
+	Limit      int    `json:"limit"`
+}
+
+// ItemFilter holds all list-query options.
+type ItemFilter struct {
+	Query     string
+	Types     []string
+	Statuses  []string
+	Tags      []string
+	MinRating *int
+	MaxRating *int
+	Sort      string
+	Order     string
+	Cursor    string
+	Limit     int
+}
+
+// Metadata is the result of enriching a URL.
+type Metadata struct {
+	Title         string `json:"title,omitempty"`
+	Description   string `json:"description,omitempty"`
+	ThumbnailURL  string `json:"thumbnail_url,omitempty"`
+	SiteName      string `json:"site_name,omitempty"`
+	SuggestedType string `json:"suggested_type,omitempty"`
+	EmbedURL      string `json:"embed_url,omitempty"`
+}

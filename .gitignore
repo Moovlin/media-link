@@ -1,0 +1,16 @@
+# Build artifacts
+bin/
+out/
+
+# Runtime data (SQLite DB + WAL/SHM)
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local dev / env
+.env
+tmp/
+
+# Logs
+*.log
