@@ -6,8 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ .Title }} · Media Link</title>
 <link rel="stylesheet" href="/static/css/app.css">
-<link rel="stylesheet" href="/static/css/htmx.min.css">
-<script>const MediaLink = {{ .MediaLink | js }};</script>
+<script>window.MediaLink = {{ .MediaLink | js }};</script>
 </head>
 <body>
 <header class="topbar">
