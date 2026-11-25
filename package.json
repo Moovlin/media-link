@@ -1,0 +1,13 @@
+{
+  "name": "media-link",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Media Link — self-hosted media link manager.",
+  "scripts": {
+    "test": "go test ./...",
+    "test:js": "node tests/close-button.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.0"
+  }
+}

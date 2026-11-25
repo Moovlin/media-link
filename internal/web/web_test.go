@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -111,7 +112,61 @@ func TestHiddenElementsAreStyled(t *testing.T) {
 	}
 }
 
-// TestConfigInjected verifies API base and version reach the rendered page.
+// TestCloseButtonsHaveTargets ensures every modal/dismiss button carries a
+// non-empty data-close attribute whose target id exists in a rendered template.
+// A bare `data-close` (empty value) means the shared app.js close handler has
+// nothing to hide, so the modal never closes.
+func TestCloseButtonsHaveTargets(t *testing.T) {
+	entries, err := web.WebFS.ReadDir("web/templates")
+	if err != nil {
+		t.Fatalf("list templates: %v", err)
+	}
+
+	// Collect every template body to resolve target ids.
+	bodies := map[string]string{}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".html") {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	for _, name := range names {
+		raw, err := web.WebFS.ReadFile("web/templates/" + name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		bodies[name] = string(raw)
+	}
+
+	// Set of all id="..." values across templates.
+	ids := map[string]bool{}
+	for _, body := range bodies {
+		for _, m := range regexp.MustCompile(`id="([^"]*)"`).FindAllStringSubmatch(body, -1) {
+			ids[m[1]] = true
+		}
+	}
+
+	// Every data-close attribute must have a non-empty value that is a known id.
+	re := regexp.MustCompile(`data-close="([^"]*)"`)
+	count := 0
+	for name, body := range bodies {
+		for _, m := range re.FindAllStringSubmatch(body, -1) {
+			count++
+			target := m[1]
+			if target == "" {
+				t.Errorf("%s: bare data-close attribute does not close any modal", name)
+				continue
+			}
+			if !ids[target] {
+				t.Errorf("%s: data-close target %q is not an id in any template", name, target)
+			}
+		}
+	}
+	if count == 0 {
+		t.Error("expected at least one data-close button in the templates")
+	}
+}
 func TestConfigInjected(t *testing.T) {
 	cfg := &config.Config{UIBasePath: "/app"}
 	h, err := web.New(cfg, "1.2.3")

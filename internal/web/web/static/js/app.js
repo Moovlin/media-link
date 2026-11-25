@@ -125,8 +125,10 @@
     document.getElementById("session-form") && document
       .getElementById("session-form").addEventListener("submit", function (e) { e.preventDefault(); signIn(); });
     document.addEventListener("click", function (e) {
-      if (e.target.getAttribute && e.target.getAttribute("data-close") !== null) {
-        hide(e.target.getAttribute("data-close"));
+      var closer = e.target.closest ? e.target.closest("[data-close]") : null;
+      if (closer) {
+        var target = closer.getAttribute("data-close");
+        if (target) hide(target);
       }
       if (e.target.classList && e.target.classList.contains("modal-overlay")) {
         hide(e.target.id);

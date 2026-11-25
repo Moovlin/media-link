@@ -60,7 +60,7 @@
   <div class="modal">
     <div class="modal-header">
       <h2>New item</h2>
-      <button class="icon-btn" data-close>×</button>
+      <button class="icon-btn" data-close="create-modal">×</button>
     </div>
     <form id="create-form" class="modal-body">
       <input id="c-title" type="text" placeholder="Title" required>
@@ -79,7 +79,7 @@
       <textarea id="c-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>
       <div class="modal-actions">
         <button type="submit" class="btn primary">Create</button>
-        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn" data-close="create-modal">Cancel</button>
       </div>
     </form>
   </div>
@@ -90,7 +90,7 @@
   <div class="modal">
     <div class="modal-header">
       <h2>Edit item</h2>
-      <button class="icon-btn" data-close>×</button>
+      <button class="icon-btn" data-close="edit-modal">×</button>
     </div>
     <form id="edit-form" class="modal-body">
       <input id="e-title" type="text" placeholder="Title" required>
@@ -109,7 +109,7 @@
       <textarea id="e-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>
       <div class="modal-actions">
         <button type="submit" class="btn primary">Save</button>
-        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn" data-close="edit-modal">Cancel</button>
       </div>
     </form>
   </div>
@@ -124,7 +124,7 @@
       <input id="delete-id" type="hidden">
       <div class="modal-actions">
         <button id="delete-confirm" class="btn danger">Delete</button>
-        <button class="btn" data-close>Cancel</button>
+        <button class="btn" data-close="delete-modal">Cancel</button>
       </div>
     </div>
   </div>
