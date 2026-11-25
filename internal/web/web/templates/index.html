@@ -1,32 +1,32 @@
 {{define "index"}}
-{{template "layout" .}}
-{{template "indexBody" .}}
-{{end}}
+{{template "shellHead" .}}
 
-{{define "indexBody"}}
 <section class="toolbar">
-  <form id="filter-form" class="filters">
-    <input id="f-q" type="search" placeholder="Search title, URL, notes…" autocomplete="off">
-    <select id="f-type" multiple size="1" title="Hold Ctrl/Cmd to select several">
-      <option value="book">book</option>
-      <option value="movie">movie</option>
-      <option value="tv_show">tv_show</option>
-      <option value="youtube_video">youtube_video</option>
-      <option value="article">article</option>
-      <option value="podcast">podcast</option>
-      <option value="audio">audio</option>
-      <option value="website">website</option>
-      <option value="other">other</option>
-    </select>
-    <select id="f-status" multiple size="1">
-      <option value="planned">planned</option>
-      <option value="in_progress">in_progress</option>
-      <option value="done">done</option>
-      <option value="archived">archived</option>
-    </select>
+  <form id="filter-form" class="filters" role="search">
+    <input id="f-q" class="f-q" type="search" placeholder="Search title, URL, notes…" autocomplete="off">
+    <fieldset class="chip-group" role="group" aria-label="Media type">
+      <legend class="visually-hidden">Media type</legend>
+      <button type="button" class="chip" data-filter="type" data-value="book" aria-pressed="false">book</button>
+      <button type="button" class="chip" data-filter="type" data-value="movie" aria-pressed="false">movie</button>
+      <button type="button" class="chip" data-filter="type" data-value="tv_show" aria-pressed="false">tv_show</button>
+      <button type="button" class="chip" data-filter="type" data-value="youtube_video" aria-pressed="false">youtube_video</button>
+      <button type="button" class="chip" data-filter="type" data-value="article" aria-pressed="false">article</button>
+      <button type="button" class="chip" data-filter="type" data-value="podcast" aria-pressed="false">podcast</button>
+      <button type="button" class="chip" data-filter="type" data-value="audio" aria-pressed="false">audio</button>
+      <button type="button" class="chip" data-filter="type" data-value="website" aria-pressed="false">website</button>
+      <button type="button" class="chip" data-filter="type" data-value="other" aria-pressed="false">other</button>
+    </fieldset>
+    <fieldset class="chip-group" role="group" aria-label="Status">
+      <legend class="visually-hidden">Status</legend>
+      <button type="button" class="chip" data-filter="status" data-value="planned" aria-pressed="false">planned</button>
+      <button type="button" class="chip" data-filter="status" data-value="in_progress" aria-pressed="false">in_progress</button>
+      <button type="button" class="chip" data-filter="status" data-value="done" aria-pressed="false">done</button>
+      <button type="button" class="chip" data-filter="status" data-value="archived" aria-pressed="false">archived</button>
+    </fieldset>
     <label class="rating">
-      Rating
+      <span class="visually-hidden">Rating range</span>
       <input id="f-min-rating" type="number" min="1" max="5" step="1" placeholder="min">
+      <span class="rating-sep">–</span>
       <input id="f-max-rating" type="number" min="1" max="5" step="1" placeholder="max">
     </label>
     <select id="f-sort">
@@ -41,6 +41,7 @@
     </select>
     <button id="f-apply" class="btn">Apply</button>
   </form>
+
   <div class="actions">
     <button id="new-item" class="btn primary">+ New item</button>
   </div>
@@ -48,7 +49,7 @@
 
 <section class="list-section">
   <div id="items" class="items">
-    <p class="skeleton"><em>Loading…</em></p>
+    <p class="loading"><em>Loading…</em></p>
   </div>
   <div id="load-more-wrap" class="load-more">
     <button id="load-more" class="btn">Load more</button>
@@ -57,10 +58,10 @@
 
 <!-- Create item modal -->
 <div id="create-modal" class="modal-overlay" hidden>
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
     <div class="modal-header">
-      <h2>New item</h2>
-      <button class="icon-btn" data-close="create-modal">×</button>
+      <h2 id="create-modal-title">New item</h2>
+      <button type="button" class="icon-btn" data-close="create-modal" aria-label="Close" aria-hidden="true">×</button>
     </div>
     <form id="create-form" class="modal-body">
       <input id="c-title" type="text" placeholder="Title" required>
@@ -87,10 +88,10 @@
 
 <!-- Edit item modal -->
 <div id="edit-modal" class="modal-overlay" hidden>
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
     <div class="modal-header">
-      <h2>Edit item</h2>
-      <button class="icon-btn" data-close="edit-modal">×</button>
+      <h2 id="edit-modal-title">Edit item</h2>
+      <button type="button" class="icon-btn" data-close="edit-modal" aria-label="Close" aria-hidden="true">×</button>
     </div>
     <form id="edit-form" class="modal-body">
       <input id="e-title" type="text" placeholder="Title" required>
@@ -117,16 +118,20 @@
 
 <!-- Delete confirm -->
 <div id="delete-modal" class="modal-overlay" hidden>
-  <div class="modal narrow">
-    <div class="modal-header"><h2>Delete item</h2></div>
+  <div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-header">
+      <h2 id="delete-modal-title">Delete item</h2>
+      <button type="button" class="icon-btn" data-close="delete-modal" aria-label="Close" aria-hidden="true">×</button>
+    </div>
     <div class="modal-body">
       <p>Are you sure you want to delete <strong id="delete-target"></strong>? This cannot be undone.</p>
       <input id="delete-id" type="hidden">
       <div class="modal-actions">
         <button id="delete-confirm" class="btn danger">Delete</button>
-        <button class="btn" data-close="delete-modal">Cancel</button>
+        <button type="button" class="btn" data-close="delete-modal">Cancel</button>
       </div>
     </div>
   </div>
 </div>
+{{template "shellFoot" .}}
 {{end}}

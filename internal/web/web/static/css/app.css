@@ -436,9 +436,9 @@ select[multiple] {
 }
 
 .items {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 1rem;
   contain: layout style;
   content-visibility: auto;
 }
@@ -517,6 +517,92 @@ select[multiple] {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+/* item detail: prose column + sticky-ish metadata/actions rail */
+.item-detail {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.25rem;
+}
+
+@media (min-width: 1024px) {
+  .item-detail {
+    grid-template-columns: 2fr 1fr;
+    align-items: start;
+  }
+}
+
+.item-detail .item-main {
+  min-width: 0;
+}
+
+.item-detail .item-main h1 {
+  font-size: 1.7rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin: 0 0 0.5rem;
+}
+
+.item-detail .prose {
+  margin-top: 0.9rem;
+}
+
+.item-detail .prose h3 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 0.35rem;
+}
+
+.item-detail .prose p {
+  margin: 0 0 0.4rem;
+}
+
+.item-detail .prose pre {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.item-detail .item-aside {
+  position: sticky;
+  top: 80px;
+  align-self: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.1rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.item-detail .item-aside .meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+
+.item-detail .item-aside .tags {
+  margin: 0.75rem 0;
+}
+
+/* eyebrow heading (sign-in page, etc.) */
+.eyebrow {
+  font-size: 0.82rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--primary);
+  margin: 0 0 0.5rem;
 }
 
 .item-preview {
@@ -904,6 +990,16 @@ select[multiple] {
 
   .content {
     padding-top: 1.25rem;
+  }
+
+  /* the detail rail follows the prose on small screens */
+  .item-detail {
+    grid-template-columns: 1fr;
+  }
+
+  .item-detail .item-aside {
+    position: static;
+    top: auto;
   }
 }
 

@@ -1,4 +1,4 @@
-{{define "layout"}}
+{{define "shellHead"}}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -24,11 +24,11 @@
     {{ end }}
   </div>
 </header>
-<main class="content"></main>
+<main class="content">
+{{end}}
+{{define "shellFoot"}}
+</main>
 <footer class="footer">Media Link v{{ .MediaLink.Version }} · self-hosted</footer>
-<script src="/static/js/htmx.min.js"></script>
-<script src="/static/js/api.js"></script>
-<script src="/static/js/app.js"></script>
 </body>
 </html>
 {{end}}

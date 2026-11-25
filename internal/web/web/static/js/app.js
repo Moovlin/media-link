@@ -39,15 +39,14 @@
   function multi(id) {
     return Array.from(document.querySelectorAll("#" + id + " option:checked")).map(function (o) { return o.value; });
   }
+  // Chips use aria-pressed to mark the currently-selected values.
+  function pressed(id) {
+    return Array.from(document.querySelectorAll("[data-filter='" + id + "'][aria-pressed='true']"))
+      .map(function (c) { return c.getAttribute("data-value"); });
+  }
   function setVal(id, v) {
     var el = document.getElementById(id);
     if (el) el.value = v === "" ? "" : v;
-  }
-  function setMulti(id, arr) {
-    var el = document.getElementById(id);
-    if (!el) return;
-    var opts = el.options;
-    for (var i = 0; i < opts.length; i++) { opts[i].selected = arr.indexOf(opts[i].value) !== -1; }
   }
   function toast(msg, type) {
     type = type || "";
@@ -77,9 +76,17 @@
   function bindEvents() {
     var f = document.getElementById("filter-form");
     if (f) {
-      ["f-q", "f-type", "f-status", "f-min-rating", "f-max-rating", "f-sort", "f-order"].forEach(function (id) {
+      ["f-q", "f-min-rating", "f-max-rating", "f-sort", "f-order"].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.addEventListener("change", applyFilters);
+      });
+      // Type / status filters are multi-select chips: clicking a chip toggles it.
+      document.querySelectorAll(".chip-group .chip").forEach(function (chip) {
+        chip.addEventListener("click", function () {
+          var pressed = chip.getAttribute("aria-pressed") === "true";
+          chip.setAttribute("aria-pressed", pressed ? "false" : "true");
+          applyFilters();
+        });
       });
     }
     document.getElementById("f-apply") && document
@@ -135,7 +142,7 @@
       }
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") { document.querySelectorAll(".modal-overlay[hidden=false]").forEach(hide); }
+      if (e.key === "Escape") { document.querySelectorAll(".modal-overlay:not([hidden])").forEach(hide); }
     });
     window.addEventListener("popstate", route);
   }
@@ -195,8 +202,8 @@
   // ---- list ----
   function applyFilters() {
     state.q = val("f-q").trim();
-    state.types = multi("f-type");
-    state.statuses = multi("f-status");
+    state.types = pressed("type");
+    state.statuses = pressed("status");
     state.minRating = val("f-min-rating").trim();
     state.maxRating = val("f-max-rating").trim();
     state.sort = val("f-sort");
@@ -205,10 +212,11 @@
     renderList();
   }
 
+  // Filters are chip toggles (aria-pressed) and live sort/rating inputs rendered
+  // by the server; there are no <select id="f-type"/#f-status> to write back to,
+  // so this only restores the text/number/sort inputs on load.
   function syncFilterInputs() {
     setVal("f-q", state.q);
-    setMulti("f-type", state.types);
-    setMulti("f-status", state.statuses);
     setVal("f-min-rating", state.minRating);
     setVal("f-max-rating", state.maxRating);
     setVal("f-sort", state.sort);
@@ -234,36 +242,28 @@
       var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
       return name ? name.name : id;
     });
-    var card = document.createElement("article");
-    card.className = "item-card";
-    card.innerHTML =
-      '<h3><a href="' + BASE + '/item/' + esc(item.id) + '">' + esc(item.title) + '</a></h3>' +
-      '<div class="meta">' +
-      '<div class="row">' +
+    var parts = [
+      item.thumbnail_url ? '<img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="">': "",
+      '<h3><a href="' + BASE + '/item/' + esc(item.id) + '">' + esc(item.title) + '</a></h3>',
+      '<div class="meta"><div class="row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
       starsHTML(item.rating) +
       '<span class="muted">' + esc(item.created_at) + '</span>' +
-      "</div>" +
-      "</div>" +
+      "</div></div>" +
       (tags.length ? '<div class="row tags">' + tags.map(function (t) {
         return '<span class="chip" data-tag="' + esc(t) + '" title="Filter by tag">' + esc(t) + '</span>';
       }).join("") + "</div>" : "") +
-      '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>';
-    if (item.description) {
-      card.innerHTML += '<div class="description">' + esc(item.description) + "</div>";
-    }
-    if (item.thumbnail_url) {
-      card.innerHTML += '<img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="">';
-    }
-    card.innerHTML +=
+      '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>',
+      item.description ? '<div class="description">' + esc(item.description) + "</div>" : "",
       '<div class="item-actions">' +
       '<button class="btn btn-small" data-action="edit" data-id="' + esc(item.id) +
         '" data-json=' + JSON.stringify(item) + '>Edit</button>' +
       '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '>Delete</button>' +
       (META_FETCH ? '<button class="btn btn-small" data-action="fetch" data-id="' + esc(item.id) +
         '" data-json=' + JSON.stringify(item) + '>Fetch</button>' : "") +
-      "</div>";
-    return card.innerHTML;
+      "</div>"
+    ];
+    return parts.filter(Boolean).join("");
   }
 
   function wireCardActions() { /* delegation handles clicks on #items */ }
@@ -291,23 +291,29 @@
       return name ? name.name : id;
     });
     var md = item.metadata || {};
-    return '<main class="item-detail">' +
-      '<h1>' + esc(item.title) + '</h1>' +
-      '<div class="row">' +
+    var chip = tags.map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join("");
+    return '<div class="item-detail">' +
+      '<div class="item-main">' +
+      '<h1 class="item-title">' + esc(item.title) + '</h1>' +
+      '<p class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></p>' +
+      (item.description ? '<section class="prose"><h3>Description</h3><p>' + esc(item.description) + '</p></section>' : "") +
+      (item.notes ? '<section class="prose"><h3>Notes</h3><p>' + esc(item.notes) + '</p></section>' : "") +
+      (Object.keys(md).length ? '<section class="prose"><h3>Metadata</h3><pre>' + esc(JSON.stringify(md, null, 2)) + '</pre></section>' : "") +
+      '</div>' +
+      '<aside class="item-aside">' +
+      '<div class="meta-row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
       starsHTML(item.rating) +
       '<span class="muted">' + esc(item.created_at) + '</span>' +
-      "</div>" +
-      (tags.length ? '<div class="tags">' + tags.map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join("") + "</div>" : "") +
-      '<p class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></p>' +
-      (item.description ? '<section class="section"><h3>Description</h3><p>' + esc(item.description) + "</p></section>" : "") +
-      (item.notes ? '<section class="section"><h3>Notes</h3><p>' + esc(item.notes) + "</p></section>" : "") +
-      (Object.keys(md).length ? '<section class="section"><h3>Metadata</h3><pre>' + esc(JSON.stringify(md, null, 2)) + "</pre></section>" : "") +
+      '</div>' +
+      (chip ? '<div class="tags">' + chip + '</div>' : "") +
       '<div class="item-actions">' +
-      '<button class="btn" data-action="edit" data-json=' + JSON.stringify(item) + '>Edit</button>' +
-      (META_FETCH ? '<button class="btn" data-action="fetch" data-json=' + JSON.stringify(item) + '>Fetch metadata</button>' : "") +
-      '<button class="btn danger" data-action="delete" data-id="' + esc(item.id) + '>Delete</button>' +
-      "</div></main>";
+      '<button type="button" class="btn" data-action="edit" data-json=' + JSON.stringify(item) + '>Edit</button>' +
+      (META_FETCH ? '<button type="button" class="btn" data-action="fetch" data-json=' + JSON.stringify(item) + '>Fetch metadata</button>' : "") +
+      '<button type="button" class="btn danger" data-action="delete" data-id="' + esc(item.id) + '>Delete</button>' +
+      '</div>' +
+      '</aside>' +
+      '</div>';
   }
 
   function fetchMetadataForItem(item) {

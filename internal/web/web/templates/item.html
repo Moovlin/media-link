@@ -1,60 +1,8 @@
 {{define "item"}}
-{{template "layout" .}}
-{{template "itemBody" .}}
-{{end}}
-
-{{define "itemBody"}}
-<main id="item-view" class="item-view">
+{{template "shellHead" .}}
+<div id="item-view" class="item-view">
   <p class="loading"><em>Loading item…</em></p>
-  <div id="item-preview" class="item-preview" hidden>
-    <h1 class="item-title" id="item-title"></h1>
-    <p class="item-meta muted" id="item-meta"></p>
-    <div class="item-actions">
-      <button id="item-edit" class="btn primary">Edit</button>
-      <button id="item-delete" class="btn danger">Delete</button>
-    </div>
-    <form id="item-form" class="item-form" hidden>
-      <label>Title
-        <input id="item-title-input" type="text" required>
-      </label>
-      <label>URL
-        <input id="item-url-input" type="url" required>
-      </label>
-      <label>Media type
-        <select id="item-type-input">
-          <option value="book">book</option>
-          <option value="movie">movie</option>
-          <option value="tv_show">tv_show</option>
-          <option value="youtube_video">youtube_video</option>
-          <option value="article">article</option>
-          <option value="podcast">podcast</option>
-          <option value="audio">audio</option>
-          <option value="website">website</option>
-          <option value="other">other</option>
-        </select>
-      </label>
-      <label>Status
-        <select id="item-status-input">
-          <option value="planned">planned</option>
-          <option value="in_progress">in_progress</option>
-          <option value="done">done</option>
-          <option value="archived">archived</option>
-        </select>
-      </label>
-      <label>Rating
-        <input id="item-rating-input" type="number" min="1" max="5" step="1">
-      </label>
-      <label>Tags
-        <input id="item-tags-input" placeholder="comma separated">
-      </label>
-      <label>Notes
-        <textarea id="item-notes-input"></textarea>
-      </label>
-      <div class="item-form-actions">
-        <button type="submit" class="btn primary">Save</button>
-        <button type="button" id="item-cancel" class="btn" data-close="item-form">Cancel</button>
-      </div>
-    </form>
-  </div>
-</main>
+  <div id="item-empty" hidden></div>
+</div>
+{{template "shellFoot" .}}
 {{end}}

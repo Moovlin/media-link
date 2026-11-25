@@ -46,9 +46,11 @@ func TestRenderPages(t *testing.T) {
 		mustNot  []string
 	}{
 		{"/", []string{"Media Link", "Items", "Tags", "Stats", "Sign in"}, nil},
-		{"/item/", []string{"Loading item", "Edit", "Delete"}, nil},
-		{"/tags", []string{"Loading tags", "New tag"}, nil},
-		{"/stats", []string{"Loading stats", "Total items"}, nil},
+		// Item and stats bodies are populated client-side from the API, so the
+		// server only renders the container and its loading state.
+		{"/item/", []string{"Loading item…", "item-view"}, nil},
+		{"/tags", []string{"Loading tags…", "New tag"}, nil},
+		{"/stats", []string{"Loading stats…", "stats-view"}, nil},
 		{"/session", []string{"Sign in", "medialink token create"}, nil},
 	}
 	// Render without a principal so the auth-dependent "Sign in" link is
@@ -182,5 +184,67 @@ func TestConfigInjected(t *testing.T) {
 	}
 	if !strings.Contains(body, "/static/css/app.css") {
 		t.Errorf("expected static asset link, got %q", body)
+	}
+}
+
+// TestSingleMainPerPage ensures the page shell wraps all body content in exactly
+// one <main class="content"> and no template nests its own <main>. The previous
+// bug rendered page content *after* </html>, so the container never applied.
+func TestSingleMainPerPage(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	cases := map[string]string{
+		"/":        "toolbar",
+		"/item/":   "item-view",
+		"/tags":    "tags-table",
+		"/stats":   "stats-view",
+		"/session": "session-form",
+	}
+	for path, marker := range cases {
+		body := render(t, h, path, false)
+		mainCount := strings.Count(body, "<main")
+		if mainCount != 1 {
+			t.Errorf("%s: expected exactly one <main, got %d", path, mainCount)
+		}
+		if !strings.Contains(body, "class=\"content\">") {
+			t.Errorf("%s: missing container <main class=\"content\">", path)
+		}
+		mainIdx := strings.Index(body, "<main class=\"content\">")
+		markerIdx := strings.Index(body, marker)
+		if markerIdx < 0 {
+			t.Errorf("%s: body marker %q missing", path, marker)
+			continue
+		}
+		// Body content lives inside the container: after its opening tag and
+		// before the closing one.
+		if markerIdx < mainIdx {
+			t.Errorf("%s: body content %q appears before <main class=\"content\">", path, marker)
+		}
+		if closeIdx := strings.LastIndex(body, "</main>"); closeIdx < 0 || markerIdx > closeIdx {
+			t.Errorf("%s: body content %q appears after </main>", path, marker)
+		}
+	}
+}
+
+// TestModalsAreAccessible ensures every modal carries role="dialog" and
+// aria-modal="true" so assistive technology can announce it as a dialog.
+func TestModalsAreAccessible(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+	overlays := strings.Count(body, "modal-overlay")
+	dialogs := strings.Count(body, `role="dialog"`)
+	ariaModal := strings.Count(body, `aria-modal="true"`)
+	if overlays != dialogs {
+		t.Errorf("modal-overlay count %d != role=\"dialog\" count %d", overlays, dialogs)
+	}
+	if overlays != ariaModal {
+		t.Errorf("modal-overlay count %d != aria-modal=\"true\" count %d", overlays, ariaModal)
 	}
 }
