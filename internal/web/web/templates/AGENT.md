@@ -1,0 +1,19 @@
+# web/templates
+
+Go `html/template` files for the server-rendered UI. Each page file defines an
+entry-point block named after the page (`index`, `item`, `tags`, `stats`,
+`session`) that includes `layout`, plus a `*Body` block with the markup.
+
+- `layout.html` — shared shell: `<head>` (CSS links and injected
+  `window.MediaLink` config), topbar with nav + auth slot, `<main class="content">`,
+  footer, and the script tags for htmx/api.js/app.js.
+- `index.html` — list/dashboard: filter form, items container, load-more button,
+  and create/edit/delete modals.
+- `item.html` — item detail shell plus an inline edit form.
+- `tags.html` — tags table and new/rename tag modal.
+- `stats.html` — stats container fed by `app.js`.
+- `session.html` — token sign-in form.
+
+`internal/web/web.go` executes these by `{{define}}` name, not file name. Pages
+are mostly empty shells: `app.js` populates them from the API. Element IDs are
+the contract between templates and `app.js` — change them together.

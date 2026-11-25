@@ -1,0 +1,24 @@
+# internal/store/sqlstore
+
+The shared `store.Store` implementation on top of `database/sql`. SQLite and
+Postgres differ only in their `store.Dialect`, so all query logic lives here
+(`SQLStore{db, dialect}`, created with `New()`).
+
+Highlights:
+
+- Items: transactional create/update with tag replacement (`ensureTagIDs` upserts
+  tags by normalized name; `media_tags` join is rewritten each time);
+  `scanItem` decodes nullable rating/fetched_at and JSON metadata; `GetItem` and
+  `ListItems` load tag names **and** IDs via `loadTags`.
+- `ListItems` builds filtered SQL (search over title/url/notes/description, type/
+  status/tag/rating filters) and implements keyset/cursor pagination with
+  base64-encoded `{value,id}` cursors; sort keys: created_at, updated_at, title,
+  rating.
+- Tags: `ListTags` with item counts, create-by-name upsert, rename, delete.
+- Tokens: store by hash with prefix, subject and JSON scopes; lookup by hash,
+  list, revoke, touch `last_used_at`.
+- `Stats` computes totals, group-by counts (top 10 tags) and 7/30-day additions.
+- `time.go` in the parent package supplies RFC3339Nano UTC timestamps.
+
+When changing SQL, keep placeholder style `?` (the dialect rewrites it for
+Postgres) and preserve the `itemColumns` projection used by list/detail queries.
