@@ -162,6 +162,11 @@
     route();
   }
 
+  // The sign-in page is rendered entirely by the server (session.html); there is
+  // no client-side markup to build here, so this is a no-op that simply keeps the
+  // router complete.
+  function renderSession() {}
+
   function route() {
     var path = stripBase(location.pathname);
     if (path === "/session") { renderSession(); return; }
@@ -180,7 +185,7 @@
         "</strong> <span style=\"color:var(--muted);font-size:.8rem\">" + esc(principal.source || "token") + "</span>";
     } else if (principal) {
       el.innerHTML = esc(principal.source || "anonymous");
-    } else if (cfg.ShowSignIn) {
+    } else if (MEDIA_LINK.ShowSignIn) {
       el.innerHTML = '<a class="btn btn-small" href="' + BASE + '/session">Sign in</a>';
     }
   }
@@ -311,7 +316,20 @@
     }).catch(function () { toast("Fetch failed.", "error"); });
   }
 
-  function openCreate() { hide("create-modal"); }
+  function openCreate() {
+    var el = document.getElementById("create-modal");
+    if (el) el.hidden = false;
+    setVal("c-title", "");
+    setVal("c-url", "");
+    setVal("c-media-type", "other");
+    setVal("c-status", "planned");
+    setVal("c-rating", "");
+    setVal("c-tags", "");
+    setVal("c-notes", "");
+    setVal("c-description", "");
+    setVal("c-metadata", "");
+    document.getElementById("c-title").focus();
+  }
 
   function saveCreate() {
     var body = {
@@ -345,7 +363,8 @@
     setVal("e-description", item.description);
     setVal("e-metadata", JSON.stringify(item.metadata || {}, null, 2));
     renderTagPicker(item.tag_ids || []);
-    hide("edit-modal");
+    var editEl = document.getElementById("edit-modal");
+    if (editEl) editEl.hidden = false;
   }
 
   function renderTagPicker(tagIds) {
@@ -387,7 +406,8 @@
     document.getElementById("delete-id").value = id;
     document.getElementById("delete-target").textContent =
       (tagsList || []).filter(function (t) { return t.id === id; })[0].name || id;
-    hide("delete-modal");
+    var deleteEl = document.getElementById("delete-modal");
+    if (deleteEl) deleteEl.hidden = false;
   }
 
   function confirmDelete() {
