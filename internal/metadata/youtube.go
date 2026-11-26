@@ -37,19 +37,19 @@ func fetchYouTube(ctx context.Context, client *http.Client, pageURL *url.URL) (*
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: youtube oembed: %v", ErrUpstream, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("youtube oembed returned %s", resp.Status)
+		return nil, fmt.Errorf("%w: youtube oembed returned %s", ErrUpstream, resp.Status)
 	}
 
 	var result oEmbedResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: youtube oembed: %v", ErrUpstream, err)
 	}
 	if result.Title == "" {
-		return nil, fmt.Errorf("youtube oembed returned no title")
+		return nil, fmt.Errorf("%w: youtube oembed returned no title", ErrNoMetadata)
 	}
 
 	meta := &model.Metadata{
@@ -58,6 +58,7 @@ func fetchYouTube(ctx context.Context, client *http.Client, pageURL *url.URL) (*
 		SiteName:      "YouTube",
 		SuggestedType: "youtube_video",
 		EmbedURL:      "https://www.youtube.com/embed/" + videoID(pageURL),
+		Source:        "youtube",
 	}
 	if result.AuthorName != "" {
 		meta.SiteName = result.AuthorName + " on YouTube"
