@@ -21,14 +21,15 @@ func (h *Handler) CreateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	item := &model.Item{
-		Title:     strings.TrimSpace(req.Title),
-		URL:       itemURL,
-		MediaType: mediaType,
-		Status:    status,
-		Rating:    req.Rating,
-		Notes:     req.Notes,
-		Tags:      tags,
-		Metadata:  req.Metadata,
+		Title:       strings.TrimSpace(req.Title),
+		URL:         itemURL,
+		MediaType:   mediaType,
+		Status:      status,
+		Rating:      req.Rating,
+		Notes:       req.Notes,
+		Description: req.Description,
+		Tags:        tags,
+		Metadata:    req.Metadata,
 	}
 	h.enrichOnCreate(r, item)
 
@@ -96,16 +97,17 @@ func (h *Handler) ReplaceItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	item := &model.Item{
-		ID:        r.PathValue("id"),
-		Title:     strings.TrimSpace(req.Title),
-		URL:       itemURL,
-		MediaType: mediaType,
-		Status:    status,
-		Rating:    req.Rating,
-		Notes:     req.Notes,
-		Tags:      tags,
-		Metadata:  req.Metadata,
-		UpdatedAt: timestampNow(),
+		ID:          r.PathValue("id"),
+		Title:       strings.TrimSpace(req.Title),
+		URL:         itemURL,
+		MediaType:   mediaType,
+		Status:      status,
+		Rating:      req.Rating,
+		Notes:       req.Notes,
+		Description: req.Description,
+		Tags:        tags,
+		Metadata:    req.Metadata,
+		UpdatedAt:   timestampNow(),
 	}
 	if err := h.store.UpdateItem(r.Context(), item); err != nil {
 		h.writeStoreError(w, "replace item", err)
@@ -127,6 +129,12 @@ func (h *Handler) PatchItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	effectiveType := item.MediaType
+	if req.MediaType.Set {
+		if normalized, err := dto.ValidateMediaType(req.MediaType.Value); err == nil {
+			effectiveType = normalized
+		}
+	}
 	fields := map[string]string{}
 	if req.Title.Set {
 		title := strings.TrimSpace(req.Title.Value)
@@ -137,11 +145,13 @@ func (h *Handler) PatchItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.URL.Set {
-		value, err := dto.ValidateURL(req.URL.Value)
-		if err != nil {
+		value := strings.TrimSpace(req.URL.Value)
+		if value == "" && !model.MediaTypeNeedsURL(effectiveType) {
+			item.URL = ""
+		} else if validated, err := dto.ValidateURL(req.URL.Value); err != nil {
 			fields["url"] = err.Error()
 		} else {
-			item.URL = value
+			item.URL = validated
 		}
 	}
 	if req.MediaType.Set {
@@ -172,6 +182,13 @@ func (h *Handler) PatchItem(w http.ResponseWriter, r *http.Request) {
 			fields["notes"] = "must be at most 20000 characters"
 		} else {
 			item.Notes = req.Notes.Value
+		}
+	}
+	if req.Description.Set {
+		if len(req.Description.Value) > 20000 {
+			fields["description"] = "must be at most 20000 characters"
+		} else {
+			item.Description = req.Description.Value
 		}
 	}
 	if req.Tags.Set {

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"strings"
 )
 
 // Prefix identifies a Media Link API token and makes it recognizable in logs
@@ -25,6 +26,6 @@ func Generate() (raw, hash, prefix string, err error) {
 
 // Hash hashes a raw token for storage and lookup.
 func Hash(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
 	return hex.EncodeToString(sum[:])
 }

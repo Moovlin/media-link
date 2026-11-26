@@ -5,8 +5,9 @@ create/replace/patch share the same checks.
 
 - `Optional[T]` — distinguishes an absent JSON field from explicit `null`
   (needed by PATCH to clear rating/metadata).
-- Request types: `CreateItemRequest` (POST/PUT), `PatchItemRequest`,
-  `CreateTagRequest`, `FetchMetadataRequest`.
+- Request types: `CreateItemRequest` (POST/PUT, including `description`),
+  `PatchItemRequest`, `CreateTagRequest`, `FetchMetadataRequest` (`url`,
+  `item_id`, `overwrite`).
 - Validators: `ValidateURL` (absolute http(s)), `ValidateMediaType` (lowercase
   slug ≤ 40, default `other`), `ValidateStatus` (`planned`/`in_progress`/
   `done`/`archived`, default `planned`), `ValidateRating` (1–5 or nil),

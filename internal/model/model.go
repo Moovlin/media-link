@@ -90,7 +90,9 @@ type ItemFilter struct {
 	Limit     int
 }
 
-// Metadata is the result of enriching a URL.
+// Metadata is the result of enriching a URL. Source identifies which
+// extraction strategy produced the title (jsonld, opengraph, twitter, meta,
+// html or a provider such as youtube).
 type Metadata struct {
 	Title         string `json:"title,omitempty"`
 	Description   string `json:"description,omitempty"`
@@ -98,4 +100,18 @@ type Metadata struct {
 	SiteName      string `json:"site_name,omitempty"`
 	SuggestedType string `json:"suggested_type,omitempty"`
 	EmbedURL      string `json:"embed_url,omitempty"`
+	Source        string `json:"source,omitempty"`
+}
+
+// MediaTypesWithoutURL are categories whose items don't require a link.
+var MediaTypesWithoutURL = []string{"book", "movie", "tv_show"}
+
+// MediaTypeNeedsURL returns true if the given media type requires a URL link.
+func MediaTypeNeedsURL(mediaType string) bool {
+	for _, t := range MediaTypesWithoutURL {
+		if t == mediaType {
+			return false
+		}
+	}
+	return true
 }

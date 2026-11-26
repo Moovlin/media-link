@@ -36,10 +36,14 @@ type Config struct {
 	LogLevel  string
 	LogFormat string
 
-	MetadataFetchEnabled  bool
-	MetadataFetchOnCreate bool
-	MetadataFetchTimeout  time.Duration
-	MetadataMaxBodyBytes  int64
+	MetadataFetchEnabled       bool
+	MetadataFetchOnCreate      bool
+	MetadataFetchOverwrite     bool
+	MetadataFetchTimeout       time.Duration
+	MetadataMaxBodyBytes       int64
+	MetadataCacheTTL           time.Duration
+	MetadataMaxConcurrency     int
+	MetadataRateLimitPerMinute int
 
 	AuthStrategies []string
 	TrustedProxies []*net.IPNet
@@ -51,24 +55,25 @@ type Config struct {
 // Load reads, defaults and validates configuration from the environment.
 func Load() (*Config, error) {
 	c := &Config{
-		Host:                  envStr("HOST", "0.0.0.0"),
-		DBDriver:              strings.ToLower(envStr("DB_DRIVER", "sqlite")),
-		DBDSN:                 envStr("DB_DSN", "data/medialink.db"),
-		PGURL:                 envStr("PG_URL", ""),
-		PGHost:                envStr("PG_HOST", ""),
-		PGPort:                envStr("PG_PORT", ""),
-		PGDatabase:            envStr("PG_DATABASE", ""),
-		PGUser:                envStr("PG_USER", ""),
-		PGPassword:            envStr("PG_PASSWORD", ""),
-		PGSSLMode:             envStr("PG_SSLMODE", "require"),
-		LogLevel:              strings.ToLower(envStr("LOG_LEVEL", "info")),
-		LogFormat:             strings.ToLower(envStr("LOG_FORMAT", "text")),
-		StatsPublic:           envBool("STATS_PUBLIC", false),
-		MetadataFetchEnabled:  envBool("METADATA_FETCH_ENABLED", true),
-		MetadataFetchOnCreate: envBool("METADATA_FETCH_ON_CREATE", false),
-		AuthStrategies:        envList("AUTH_STRATEGIES", []string{"token"}),
-		ProxyHeaders:          envList("PROXY_USER_HEADERS", []string{"Remote-User", "X-Forwarded-User"}),
-		UIBasePath:            envStr("UI_BASE_PATH", ""),
+		Host:                   envStr("HOST", "0.0.0.0"),
+		DBDriver:               strings.ToLower(envStr("DB_DRIVER", "sqlite")),
+		DBDSN:                  envStr("DB_DSN", "data/medialink.db"),
+		PGURL:                  envStr("PG_URL", ""),
+		PGHost:                 envStr("PG_HOST", ""),
+		PGPort:                 envStr("PG_PORT", ""),
+		PGDatabase:             envStr("PG_DATABASE", ""),
+		PGUser:                 envStr("PG_USER", ""),
+		PGPassword:             envStr("PG_PASSWORD", ""),
+		PGSSLMode:              envStr("PG_SSLMODE", "require"),
+		LogLevel:               strings.ToLower(envStr("LOG_LEVEL", "info")),
+		LogFormat:              strings.ToLower(envStr("LOG_FORMAT", "text")),
+		StatsPublic:            envBool("STATS_PUBLIC", false),
+		MetadataFetchEnabled:   envBool("METADATA_FETCH_ENABLED", true),
+		MetadataFetchOnCreate:  envBool("METADATA_FETCH_ON_CREATE", false),
+		MetadataFetchOverwrite: envBool("METADATA_FETCH_OVERWRITE", false),
+		AuthStrategies:         envList("AUTH_STRATEGIES", []string{"token"}),
+		ProxyHeaders:           envList("PROXY_USER_HEADERS", []string{"Remote-User", "X-Forwarded-User"}),
+		UIBasePath:             envStr("UI_BASE_PATH", ""),
 	}
 
 	var err error
@@ -91,6 +96,15 @@ func Load() (*Config, error) {
 		return nil, err
 	} else {
 		c.MetadataMaxBodyBytes = max
+	}
+	if c.MetadataCacheTTL, err = envDuration("METADATA_CACHE_TTL", 10*time.Minute); err != nil {
+		return nil, err
+	}
+	if c.MetadataMaxConcurrency, err = envInt("METADATA_MAX_CONCURRENCY", 4); err != nil {
+		return nil, err
+	}
+	if c.MetadataRateLimitPerMinute, err = envInt("METADATA_RATE_LIMIT_PER_MINUTE", 30); err != nil {
+		return nil, err
 	}
 
 	for _, cidr := range envList("TRUSTED_PROXIES", nil) {
@@ -142,7 +156,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("MEDIALINK_PORT must be between 1 and 65535, got %d", c.Port)
 	}
 	if bp := strings.TrimSpace(c.UIBasePath); bp != "" {
-		if strings.ContainsAny(bp, " ://") {
+		if strings.ContainsAny(bp, " ") || strings.Contains(bp, "://") || !strings.HasPrefix(bp, "/") {
 			return fmt.Errorf("MEDIALINK_UI_BASE_PATH must be a simple path like /app, got %q", c.UIBasePath)
 		}
 	}
@@ -151,6 +165,21 @@ func (c *Config) validate() error {
 	}
 	if c.DBMaxIdleConns < 0 {
 		return fmt.Errorf("MEDIALINK_DB_MAX_IDLE_CONNS cannot be negative")
+	}
+	if c.MetadataMaxBodyBytes < 1 {
+		return fmt.Errorf("MEDIALINK_METADATA_MAX_BODY_BYTES must be at least 1")
+	}
+	if c.MetadataFetchTimeout <= 0 {
+		return fmt.Errorf("MEDIALINK_METADATA_FETCH_TIMEOUT must be positive")
+	}
+	if c.MetadataCacheTTL <= 0 {
+		return fmt.Errorf("MEDIALINK_METADATA_CACHE_TTL must be positive")
+	}
+	if c.MetadataMaxConcurrency < 1 {
+		return fmt.Errorf("MEDIALINK_METADATA_MAX_CONCURRENCY must be at least 1")
+	}
+	if c.MetadataRateLimitPerMinute < 1 {
+		return fmt.Errorf("MEDIALINK_METADATA_RATE_LIMIT_PER_MINUTE must be at least 1")
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

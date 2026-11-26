@@ -5,13 +5,17 @@ fetcher, config and logger; `New()` constructs it.
 
 - `handler.go` — shared plumbing: `decodeJSON` (1 MiB body cap), `writeValidation`,
   `writeStoreError` (maps `store.ErrNotFound` → 404), `applyMetadata` (fills empty
-  item fields from fetched metadata), `enrichOnCreate` (optional fetch-on-create),
-  `timestampNow`, `splitValues` (repeatable/comma-separated filter params).
+  title/description/thumbnail, or replaces them when overwrite is requested),
+  `enrichOnCreate` (optional fetch-on-create), `timestampNow`, `splitValues`
+  (repeatable/comma-separated filter params).
 - `items.go` — CreateItem, ListItems (filters + cursor pagination), GetItem,
   ReplaceItem (PUT), PatchItem (PATCH with `Optional` fields), DeleteItem (204).
 - `tags.go` — ListTags (with item counts), CreateTag, RenameTag, DeleteTag.
-- `metadata.go` — FetchMetadata (returns metadata, or saves it onto an item when
-  `item_id` is supplied); `FetchMetadataDisabled` reports the `/version` flag.
+- `metadata.go` — FetchMetadata (returns metadata, or saves title/description/
+  thumbnail onto an item when `item_id` is supplied, honoring `overwrite`);
+  maps fetcher sentinel errors to 503/422/415/504/502; `FetchMetadataDisabled`
+  reports the `/version` flag.
+- `ratelimit.go` — fixed-window per-principal limiter for fetches (429 + Retry-After).
 - `stats.go` — GetStats.
 - `me.go` — returns the authenticated principal (`subject`, `source`, `scopes`)
   from the request context.

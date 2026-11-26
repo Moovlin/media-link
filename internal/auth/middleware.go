@@ -71,10 +71,20 @@ func (a *Authenticator) tokenPrincipal(r *http.Request) (*Principal, error) {
 	}
 
 	parts := strings.Fields(header)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+	var raw string
+	switch len(parts) {
+	case 1:
+		// Allow callers that send the raw token without a "Bearer" scheme.
+		raw = parts[0]
+	case 2:
+		if !strings.EqualFold(parts[0], "Bearer") {
+			return nil, errInvalidCredentials
+		}
+		raw = parts[1]
+	default:
 		return nil, errInvalidCredentials
 	}
-	raw := parts[1]
+	raw = strings.TrimSpace(raw)
 	if !strings.HasPrefix(raw, Prefix) {
 		return nil, errInvalidCredentials
 	}
@@ -86,7 +96,7 @@ func (a *Authenticator) tokenPrincipal(r *http.Request) (*Principal, error) {
 		}
 		return nil, err
 	}
-	if token.RevokedAt != nil {
+	if token.RevokedAt != nil && strings.TrimSpace(*token.RevokedAt) != "" {
 		return nil, errInvalidCredentials
 	}
 

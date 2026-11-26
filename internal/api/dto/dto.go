@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/media-link/media-link/internal/model"
 )
 
 // Optional distinguishes an absent JSON field from an explicit null, which
@@ -50,26 +52,28 @@ func Combine(fields map[string]string) error {
 
 // CreateItemRequest is the body of POST and PUT /items.
 type CreateItemRequest struct {
-	Title     string         `json:"title"`
-	URL       string         `json:"url"`
-	MediaType string         `json:"media_type"`
-	Status    string         `json:"status"`
-	Rating    *int           `json:"rating"`
-	Notes     string         `json:"notes"`
-	Tags      []string       `json:"tags"`
-	Metadata  map[string]any `json:"metadata"`
+	Title       string         `json:"title"`
+	URL         string         `json:"url"`
+	MediaType   string         `json:"media_type"`
+	Status      string         `json:"status"`
+	Rating      *int           `json:"rating"`
+	Notes       string         `json:"notes"`
+	Description string         `json:"description"`
+	Tags        []string       `json:"tags"`
+	Metadata    map[string]any `json:"metadata"`
 }
 
 // PatchItemRequest is the body of PATCH /items/{id}.
 type PatchItemRequest struct {
-	Title     Optional[string]         `json:"title"`
-	URL       Optional[string]         `json:"url"`
-	MediaType Optional[string]         `json:"media_type"`
-	Status    Optional[string]         `json:"status"`
-	Rating    Optional[*int]           `json:"rating"`
-	Notes     Optional[string]         `json:"notes"`
-	Tags      Optional[[]string]       `json:"tags"`
-	Metadata  Optional[map[string]any] `json:"metadata"`
+	Title       Optional[string]         `json:"title"`
+	URL         Optional[string]         `json:"url"`
+	MediaType   Optional[string]         `json:"media_type"`
+	Status      Optional[string]         `json:"status"`
+	Rating      Optional[*int]           `json:"rating"`
+	Notes       Optional[string]         `json:"notes"`
+	Description Optional[string]         `json:"description"`
+	Tags        Optional[[]string]       `json:"tags"`
+	Metadata    Optional[map[string]any] `json:"metadata"`
 }
 
 // CreateTagRequest is the body of POST /tags.
@@ -79,8 +83,9 @@ type CreateTagRequest struct {
 
 // FetchMetadataRequest is the body of POST /metadata/fetch.
 type FetchMetadataRequest struct {
-	URL    string `json:"url"`
-	ItemID string `json:"item_id"`
+	URL       string `json:"url"`
+	ItemID    string `json:"item_id"`
+	Overwrite bool   `json:"overwrite"`
 }
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -174,10 +179,21 @@ func ValidateMetadata(metadata map[string]any) error {
 func ValidateCreate(req *CreateItemRequest) (string, string, string, []string, error) {
 	fields := map[string]string{}
 
-	itemURL, err := ValidateURL(req.URL)
+	mediaType, err := ValidateMediaType(req.MediaType)
 	if err != nil {
-		fields["url"] = err.Error()
+		fields["media_type"] = err.Error()
 	}
+
+	var itemURL string
+	if !model.MediaTypeNeedsURL(mediaType) {
+		itemURL = ""
+	} else {
+		itemURL, err = ValidateURL(req.URL)
+		if err != nil {
+			fields["url"] = err.Error()
+		}
+	}
+
 	if strings.TrimSpace(req.Title) == "" {
 		fields["title"] = "is required"
 	} else if len(req.Title) > 500 {
@@ -186,11 +202,10 @@ func ValidateCreate(req *CreateItemRequest) (string, string, string, []string, e
 	if len(req.Notes) > 20000 {
 		fields["notes"] = "must be at most 20000 characters"
 	}
-
-	mediaType, err := ValidateMediaType(req.MediaType)
-	if err != nil {
-		fields["media_type"] = err.Error()
+	if len(req.Description) > 20000 {
+		fields["description"] = "must be at most 20000 characters"
 	}
+
 	status, err := ValidateStatus(req.Status)
 	if err != nil {
 		fields["status"] = err.Error()

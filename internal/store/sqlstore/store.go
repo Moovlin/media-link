@@ -277,8 +277,10 @@ func (s *SQLStore) GetItem(ctx context.Context, id string) (*model.Item, error) 
 	if err != nil {
 		return nil, err
 	}
-	item.Tags = tags[id].Names
-	item.TagIDs = tags[id].IDs
+	if row := tags[id]; row != nil {
+		item.Tags = row.Names
+		item.TagIDs = row.IDs
+	}
 	if item.Tags == nil {
 		item.Tags = []string{}
 	}

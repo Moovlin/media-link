@@ -23,11 +23,18 @@ type Handler struct {
 	fetcher metadata.Fetcher
 	cfg     *config.Config
 	logger  *slog.Logger
+	limiter *rateLimiter
 }
 
 // New creates a Handler.
 func New(st store.Store, fetcher metadata.Fetcher, cfg *config.Config, logger *slog.Logger) *Handler {
-	return &Handler{store: st, fetcher: fetcher, cfg: cfg, logger: logger}
+	return &Handler{
+		store:   st,
+		fetcher: fetcher,
+		cfg:     cfg,
+		logger:  logger,
+		limiter: newRateLimiter(cfg.MetadataRateLimitPerMinute),
+	}
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -60,12 +67,16 @@ func timestampNow() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-// applyMetadata fills empty descriptive fields from fetched metadata.
-func applyMetadata(item *model.Item, meta *model.Metadata) {
-	if item.Description == "" {
+// applyMetadata fills empty descriptive fields from fetched metadata. When
+// overwrite is true, existing title, description and thumbnail are replaced.
+func applyMetadata(item *model.Item, meta *model.Metadata, overwrite bool) {
+	if meta.Title != "" && (overwrite || item.Title == "") {
+		item.Title = meta.Title
+	}
+	if meta.Description != "" && (overwrite || item.Description == "") {
 		item.Description = meta.Description
 	}
-	if item.ThumbnailURL == "" {
+	if meta.ThumbnailURL != "" && (overwrite || item.ThumbnailURL == "") {
 		item.ThumbnailURL = meta.ThumbnailURL
 	}
 	if item.MediaType == "other" && meta.SuggestedType != "" {
@@ -86,7 +97,7 @@ func applyMetadata(item *model.Item, meta *model.Metadata) {
 
 // enrichOnCreate performs optional metadata enrichment on item creation.
 func (h *Handler) enrichOnCreate(r *http.Request, item *model.Item) {
-	if !h.cfg.MetadataFetchOnCreate || h.fetcher == nil {
+	if !h.cfg.MetadataFetchOnCreate || h.fetcher == nil || item.URL == "" {
 		return
 	}
 	meta, err := h.fetcher.Fetch(r.Context(), item.URL)
@@ -94,7 +105,7 @@ func (h *Handler) enrichOnCreate(r *http.Request, item *model.Item) {
 		h.logger.Warn("metadata fetch on create failed", "url", item.URL, "error", err)
 		return
 	}
-	applyMetadata(item, meta)
+	applyMetadata(item, meta, false)
 	stamp := timestampNow()
 	item.FetchedAt = &stamp
 }

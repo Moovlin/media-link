@@ -29,7 +29,6 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{
 		DBDriver:             "sqlite",
 		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
@@ -37,6 +36,15 @@ func newTestEnv(t *testing.T) *testEnv {
 		MetadataFetchEnabled: false,
 		MetadataFetchTimeout: time.Second,
 		MetadataMaxBodyBytes: 1 << 20,
+	}
+	return newTestEnvWithFetcher(t, cfg, nil)
+}
+
+func newTestEnvWithFetcher(t *testing.T, cfg *config.Config, fetcher metadata.Fetcher) *testEnv {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if fetcher == nil {
+		fetcher = metadata.New(cfg, logger)
 	}
 	st, err := opener.Open(context.Background(), cfg, logger)
 	if err != nil {
@@ -54,7 +62,6 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("create token: %v", err)
 	}
 
-	fetcher := metadata.New(cfg, logger)
 	server, err := api.New(cfg, st, fetcher, auth.New(st, cfg, logger), logger)
 	if err != nil {
 		t.Fatalf("build server: %v", err)
@@ -167,11 +174,42 @@ func TestValidation(t *testing.T) {
 		`{"title":"x", "url":"not-a-url"}`,
 		`{"title":"x", "url":"https://example.com", "rating":9}`,
 		`{"title":"x", "url":"https://example.com", "media_type":"Bad Type"}`,
+		`{"title":"x", "media_type":"article"}`,
 	}
 	for _, body := range cases {
 		if code := env.do(t, http.MethodPost, "/api/v1/items", body, true).Code; code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d, want 400", body, code)
 		}
+	}
+}
+
+func TestCreateWithoutURLForNoLinkTypes(t *testing.T) {
+	env := newTestEnv(t)
+	for _, mediaType := range []string{"book", "movie", "tv_show"} {
+		body := `{"title":"Link-less ` + mediaType + `","media_type":"` + mediaType + `"}`
+		res := env.do(t, http.MethodPost, "/api/v1/items", body, true)
+		if res.Code != http.StatusCreated {
+			t.Fatalf("%s: status = %d, want 201: %s", mediaType, res.Code, res.Body.String())
+		}
+		item := decode[model.Item](t, res)
+		if item.URL != "" {
+			t.Errorf("%s: url = %q, want empty", mediaType, item.URL)
+		}
+	}
+}
+
+func TestPatchEmptyURLForNoLinkType(t *testing.T) {
+	env := newTestEnv(t)
+	created := decode[model.Item](t, env.do(t, http.MethodPost, "/api/v1/items",
+		`{"title":"Dune","media_type":"book"}`, true))
+
+	res := env.do(t, http.MethodPatch, "/api/v1/items/"+created.ID, `{"url":""}`, true)
+	if res.Code != http.StatusOK {
+		t.Fatalf("patch status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+	item := decode[model.Item](t, res)
+	if item.URL != "" {
+		t.Errorf("url = %q, want empty after patch", item.URL)
 	}
 }
 
