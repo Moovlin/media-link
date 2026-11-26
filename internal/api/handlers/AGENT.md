@@ -17,6 +17,10 @@ fetcher, config and logger; `New()` constructs it.
   reports the `/version` flag.
 - `ratelimit.go` — fixed-window per-principal limiter for fetches (429 + Retry-After).
 - `stats.go` — GetStats.
+- `oidc.go` — `OIDCHandlers`: `Login` (state, nonce, PKCE, sanitized return
+  cookie), `Callback` (state exchange, ID token + nonce verification, userinfo,
+  session creation, cookie), `Logout` (session deletion, provider end-session
+  redirect). Logs structured auth audit events with outcome and client IP.
 - `me.go` — returns the authenticated principal (`subject`, `source`, `scopes`)
   from the request context.
 

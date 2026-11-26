@@ -646,6 +646,12 @@
         var target = closer.getAttribute("data-close");
         if (target) hide(target);
       }
+      var clearToken = e.target.closest ? e.target.closest("[data-clear-token]") : null;
+      if (clearToken) {
+        localStorage.removeItem("medialink-token");
+        principal = null;
+        renderPrincipal();
+      }
       if (e.target.classList && e.target.classList.contains("modal-overlay")) {
         hide(e.target.id);
       }
@@ -721,14 +727,26 @@
     renderList();
   }
 
+  function logoutURL() {
+    return MEDIA_LINK.OIDCLogoutURL || (BASE + "/auth/oidc/logout");
+  }
+
   function renderPrincipal() {
     var el = document.querySelector(".auth");
     if (!el) return;
     if (principal && principal.subject) {
-      el.innerHTML = "Signed in as <strong class=\"subject\">" + esc(principal.subject) +
-        "</strong> <span style=\"color:var(--muted);font-size:.8rem\">" + esc(principal.source || "token") + "</span>";
-    } else if (principal) {
-      el.innerHTML = esc(principal.source || "anonymous");
+      var html = "Signed in as <strong class=\"subject\">" + esc(principal.subject) +
+        "</strong> <span class=\"auth-source\">" + esc(principal.source || "token") + "</span>";
+      if (principal.source === "oidc") {
+        html += '<form class="auth-form" method="post" action="' + esc(logoutURL()) + '">' +
+          '<button class="btn btn-small" type="submit">Sign out</button></form>';
+      } else {
+        html += '<button class="btn btn-small" type="button" data-clear-token>Sign out</button>';
+      }
+      el.innerHTML = html;
+    } else if (MEDIA_LINK.OIDCEnabled) {
+      var login = MEDIA_LINK.OIDCLoginURL || (BASE + "/auth/oidc/login");
+      el.innerHTML = '<a class="btn btn-small primary" href="' + esc(login) + '">Sign in with Pocket ID</a>';
     } else if (MEDIA_LINK.ShowSignIn) {
       el.innerHTML = '<a class="btn btn-small" href="' + BASE + '/session">Sign in</a>';
     }
@@ -1330,16 +1348,20 @@
     route();
     loadMediaTypes();
     var t = window.MediaLinkToken();
-    if (t) {
-      API.me().then(function (res) {
-        if (res.ok) {
-          principal = res.data;
-          renderPrincipal();
-        } else {
-          localStorage.removeItem("medialink-token");
-          toast("Your saved token is no longer valid.", "error");
-        }
-      }).catch(function () { /* ignore network errors at boot */ });
+    // With OIDC enabled there may be a session cookie but no stored token, so
+    // always ask /me who the current principal is.
+    if (t || MEDIA_LINK.OIDCEnabled) {
+      try {
+        API.me().then(function (res) {
+          if (res.ok) {
+            principal = res.data;
+            renderPrincipal();
+          } else if (t) {
+            localStorage.removeItem("medialink-token");
+            toast("Your saved token is no longer valid.", "error");
+          }
+        }).catch(function () { /* ignore network errors at boot */ });
+      } catch (e) { /* ignore environments without fetch */ }
     }
   }
 

@@ -30,6 +30,9 @@
       method: method,
       headers: headers,
       body: body,
+      // Same-origin by default; set explicitly so the OIDC session cookie is
+      // always sent when no ml_ token is stored in localStorage.
+      credentials: "same-origin",
     });
     var ct = res.headers.get("content-type") || "";
     var text = await res.text();

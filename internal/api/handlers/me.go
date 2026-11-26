@@ -14,7 +14,7 @@ import (
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.FromContext(r.Context())
 	if p == nil {
-		httpx.WriteProblem(w, http.StatusUnauthorized, "Unauthorized", "A valid API token is required")
+		httpx.WriteProblem(w, http.StatusUnauthorized, "Unauthorized", "Authentication is required")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{

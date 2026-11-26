@@ -49,6 +49,20 @@ type Token struct {
 	TokenHash string `json:"-"`
 }
 
+// Session is a server-side OIDC session. ID is the opaque value stored in the
+// session cookie; IDTokenHint is kept so logout can ask the provider to end
+// its own session too. Neither the cookie value nor the ID token hint is
+// serialized in an API response.
+type Session struct {
+	ID          string  `json:"-"`
+	Subject     string  `json:"subject"`
+	PrincipalID string  `json:"principal_id"`
+	CreatedAt   string  `json:"created_at"`
+	ExpiresAt   string  `json:"expires_at"`
+	LastUsedAt  *string `json:"last_used_at"`
+	IDTokenHint string  `json:"-"`
+}
+
 // CountByValue is one bucket in a statistics response.
 type CountByValue struct {
 	Value string `json:"value"`

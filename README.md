@@ -10,7 +10,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
 - API tokens with hashed storage and a CLI for create/list/revoke
-- Auth abstraction ready for reverse-proxy header auth (Cloudflare Tunnel + Pocket ID) and native OIDC later
+- API tokens, native OIDC/passkey sign-in (Pocket ID) and trusted reverse-proxy header auth; Cloudflare Tunnel ready
 - SQLite (pure Go driver) or Postgres (pgx), embedded migrations applied on startup
 - RFC 9457 problem details for errors, health/ready/version endpoints, graceful shutdown
 
@@ -40,7 +40,7 @@ The default local DSN is `data/medialink.db`.
 
 ## API
 
-All `/api/v1/*` routes require `Authorization: Bearer <token>`. Health endpoints do not.
+All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid OIDC session cookie (`ml_session` by default). Health endpoints (`/healthz`, `/readyz`, `/version`) do not.
 
 | Method | Path | Description |
 |---|---|---|
@@ -56,6 +56,7 @@ All `/api/v1/*` routes require `Authorization: Bearer <token>`. Health endpoints
 | `DELETE` | `/api/v1/tags/{id}` | Delete a tag |
 | `POST` | `/api/v1/metadata/fetch` | Fetch metadata for a URL |
 | `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`) |
+| `GET` | `/api/v1/me` | Current principal (token, OIDC session or trusted proxy) |
 | `GET` | `/healthz`, `/readyz`, `/version` | Liveness, DB readiness, build info |
 
 ### Create an item
@@ -158,7 +159,7 @@ Every variable is prefixed `MEDIALINK_`.
 | `PORT` | `8080` | Bind port |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | `text` | `text` or `json` |
-| `AUTH_STRATEGIES` | `token` | Comma-separated: `token`, `proxy` |
+| `AUTH_STRATEGIES` | `token` | Comma-separated: `token`, `oidc`, `proxy` |
 | `TRUSTED_PROXIES` | — | CIDRs trusted for proxy auth (required if `proxy` enabled) |
 | `PROXY_USER_HEADERS` | `Remote-User,X-Forwarded-User` | Headers read from a trusted proxy |
 | `METADATA_FETCH_ENABLED` | `true` | Enable the fetch endpoint |
@@ -170,6 +171,36 @@ Every variable is prefixed `MEDIALINK_`.
 | `METADATA_MAX_CONCURRENCY` | `4` | Simultaneous page fetches |
 | `METADATA_RATE_LIMIT_PER_MINUTE` | `30` | Fetch requests allowed per token per minute |
 | `STATS_PUBLIC` | `false` | Allow unauthenticated `/api/v1/stats` |
+
+### OIDC / passkey sign-in (Pocket ID)
+
+Enable the `oidc` strategy for native sign-in with a passkey. Media Link is a
+confidential OIDC client: it uses the authorization-code flow with PKCE (S256),
+verifies the ID token (signature, issuer, audience, expiry and nonce) and keeps
+a revocable, DB-backed session in a `HttpOnly` cookie. API tokens continue to
+work alongside it.
+
+| Variable | Default | Description |
+|---|---|---|
+| `OIDC_ISSUER` | `https://auth.oonraid.com` | Provider issuer (discovery URL is derived from it) |
+| `OIDC_CLIENT_ID` | — | Required when `oidc` is enabled |
+| `OIDC_CLIENT_SECRET` | — | Required when `oidc` is enabled |
+| `OIDC_REDIRECT_URL` | `https://media.oonraid.com/auth/oidc/callback` | Registered callback URL |
+| `OIDC_SCOPES` | `openid,profile,email` | Requested scopes |
+| `SESSION_COOKIE_NAME` | `ml_session` | Session cookie name |
+| `SESSION_DURATION` | `24h` | Session lifetime (also the cookie's Max-Age) |
+| `SESSION_SECURE` | `true` | Set the `Secure` flag on cookies |
+| `SESSION_SAMESITE` | `lax` | `lax`, `strict` or `none` |
+
+Register `https://media.oonraid.com/auth/oidc/callback` as the callback URL in
+Pocket ID (confidential client). Scopes are comma-separated
+(`openid,profile,email`). The UI shows a "Sign in with Pocket ID" button;
+`/api/v1/me` reports `source: "oidc"`. State-changing requests that carry the
+session cookie are checked against the browser's `Origin`/`Referer`, which
+supplements SameSite cookies as CSRF protection. Sign-out deletes the local
+session and redirects to the provider's end-session endpoint. For the complete
+setup — tunnel routes, Pocket ID client registration, local development and
+recovery — see `docs/auth.md`.
 
 ### SQLite
 
@@ -216,24 +247,172 @@ The same works with discrete `MEDIALINK_PG_HOST` / `PG_DATABASE` / `PG_USER` / `
 
 ## Cloudflare Tunnel and Pocket ID
 
-Auth is a middleware chain over an `auth.Principal`, so handlers never depend on the credential mechanism. To put Media Link behind Cloudflare Tunnel with Pocket ID (or oauth2-proxy) doing the login:
+Auth is a middleware chain over an `auth.Principal`, so handlers never depend on
+the credential mechanism. The recommended deployment exposes Media Link and
+Pocket ID through **one remote-managed Cloudflare Tunnel** on the same Docker
+network:
 
-1. Let your proxy/forward-auth layer authenticate the user.
-2. Have it send a trusted identity header, e.g. `Remote-User: user@example.com`.
-3. Configure Media Link to trust only your proxy's address:
+| Public hostname | Origin service |
+|---|---|
+| `media.oonraid.com` | `http://medialink:8080` |
+| `auth.oonraid.com` | `http://pocketid:1411` |
 
-```bash
-MEDIALINK_AUTH_STRATEGIES=token,proxy
-MEDIALINK_TRUSTED_PROXIES=127.0.0.1/32,10.0.0.0/8
-MEDIALINK_PROXY_USER_HEADERS=Remote-User,X-Forwarded-User
+Cloudflare terminates TLS at the edge, so the origins stay plain HTTP. Both
+hostnames are single-level and covered by Universal SSL. Create the tunnel in
+the Cloudflare dashboard, add the two published-application routes above, and
+confirm the auto-created CNAMEs resolve to a `...cfargotunnel.com` target. Keep
+the tunnel token in `.env`, never in the image.
+
+### Pocket ID setup
+
+1. Start the `pocketid` service with `APP_URL=https://auth.oonraid.com`, a
+   generated `POCKETID_ENCRYPTION_KEY`, `ALLOW_USER_SIGNUPS=disabled` and
+   `TRUSTED_PLATFORM=CF-Connecting-IP`.
+2. Open `https://auth.oonraid.com/setup`, create the admin account and enroll
+   **two** passkeys — your daily device and a backup (synced password-manager
+   passkey or security key).
+3. Keep `WEBAUTHN_ALLOW_SYNCED_PASSKEYS=true` and
+   `WEBAUTHN_USER_VERIFICATION=required`.
+4. In Administration → OIDC Clients add a **confidential** client named
+   `Media Link` with callback `https://media.oonraid.com/auth/oidc/callback`,
+   scopes `openid profile email` and access limited to your own group. Copy its
+   client ID and secret into `.env`.
+
+### Deployment variables
+
+Secrets live in `.env` (gitignored); `.env.example` is a blank template.
+
+| Variable | Used by | Description |
+|---|---|---|
+| `MEDIALINK_OIDC_ISSUER` | Media Link | `https://auth.oonraid.com` (default) |
+| `MEDIALINK_OIDC_CLIENT_ID`, `MEDIALINK_OIDC_CLIENT_SECRET` | Media Link | Confidential client credentials from Pocket ID (required with `oidc`) |
+| `MEDIALINK_OIDC_REDIRECT_URL` | Media Link | Must exactly match the registered callback (default `https://media.oonraid.com/auth/oidc/callback`) |
+| `MEDIALINK_OIDC_SCOPES` | Media Link | Comma-separated scopes, e.g. `openid,profile,email` |
+| `MEDIALINK_SESSION_COOKIE_NAME`, `MEDIALINK_SESSION_DURATION` | Media Link | Cookie name (`ml_session`) and lifetime (`24h`) |
+| `MEDIALINK_SESSION_SECURE`, `MEDIALINK_SESSION_SAMESITE` | Media Link | `true` and `lax` in production |
+| `MEDIALINK_TRUSTED_PROXIES` | Media Link | CIDR allowlist, mandatory if `proxy` is enabled (e.g. `172.16.0.0/12`) |
+| `POCKETID_ENCRYPTION_KEY` | Pocket ID | `openssl rand -base64 32`; keep it safe or backups are unrecoverable |
+| `CLOUDFLARE_TUNNEL_TOKEN` | cloudflared | Remote-managed tunnel token |
+
+The full Media Link variable reference is in the Configuration section above;
+every container variable is prefixed `MEDIALINK_`.
+
+### Compose additions
+
+`compose.yaml` already contains these services; the abbreviated snippet shows
+the OIDC wiring so it can be adapted to another deployment:
+
+```yaml
+services:
+  medialink:
+    environment:
+      MEDIALINK_AUTH_STRATEGIES: token,oidc,proxy
+      MEDIALINK_TRUSTED_PROXIES: 172.16.0.0/12
+      MEDIALINK_OIDC_ISSUER: https://auth.oonraid.com
+      MEDIALINK_OIDC_CLIENT_ID: ${MEDIALINK_OIDC_CLIENT_ID}
+      MEDIALINK_OIDC_CLIENT_SECRET: ${MEDIALINK_OIDC_CLIENT_SECRET}
+      MEDIALINK_OIDC_REDIRECT_URL: https://media.oonraid.com/auth/oidc/callback
+      MEDIALINK_OIDC_SCOPES: openid,profile,email
+      MEDIALINK_SESSION_COOKIE_NAME: ml_session
+      MEDIALINK_SESSION_DURATION: 24h
+      MEDIALINK_SESSION_SECURE: "true"
+      MEDIALINK_SESSION_SAMESITE: lax
+    volumes:
+      - medialink-data:/data
+
+  pocketid:
+    image: ghcr.io/pocket-id/pocket-id:v2
+    environment:
+      APP_URL: https://auth.oonraid.com
+      ENCRYPTION_KEY: ${POCKETID_ENCRYPTION_KEY}
+      TRUSTED_PLATFORM: CF-Connecting-IP
+      TRUST_PROXY: "172.16.0.0/12"
+      ALLOW_USER_SIGNUPS: disabled
+      ALLOW_INSECURE_CALLBACK_URLS: "false"
+    volumes:
+      - pocketid-data:/app/data
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on: [medialink, pocketid]
+
+volumes:
+  medialink-data:
+  pocketid-data:
 ```
 
-Token auth still works alongside proxy auth. If no trusted header or token is present, requests get a 401. The proxy trust list is mandatory when proxy auth is enabled, which prevents header spoofing from untrusted clients. Native OIDC can be added later as another strategy without changing handlers.
+The scopes value is comma-separated because Media Link parses lists that way;
+keep it in sync with the scopes configured on the Pocket ID client.
 
-## Backups
+### Sign-in flow
 
-- **SQLite**: stop the container, copy `/data/medialink.db` from the volume (or use `docker compose exec` with `sqlite3 .backup`). The WAL/SHM files are recreated from the main DB.
-- **Postgres**: use `pg_dump` against the configured database.
+1. The UI's "Sign in with Pocket ID" button (or `GET
+   /auth/oidc/login?redirect=/some/path`) creates state, nonce and a PKCE
+   verifier, then redirects to Pocket ID's `/authorize` endpoint.
+2. After the passkey prompt, Pocket ID redirects to
+   `/auth/oidc/callback?code=...&state=...`. Media Link consumes the state once,
+   exchanges the code server-to-server using the client secret and
+   `code_verifier`, and verifies the ID token's signature, issuer, audience,
+   expiry and nonce before trusting any identity.
+3. A revocable, DB-backed session is created and its ID is set in an
+   `HttpOnly` cookie. `/api/v1/me` then reports `source: "oidc"`, and API calls
+   use that cookie — no `ml_` token needed. API tokens remain valid alongside
+   it for `curl` and CLI clients.
+4. `POST /auth/oidc/logout` deletes the local session, clears the cookie and
+   redirects to Pocket ID's end-session endpoint.
+
+Trusted-proxy header auth remains available for forward-auth setups: set
+`MEDIALINK_AUTH_STRATEGIES=token,proxy`, send `Remote-User: user@example.com`
+from the proxy and lock `MEDIALINK_TRUSTED_PROXIES` to the proxy's CIDR —
+without that allowlist the headers could be spoofed.
+
+### Local development without the tunnel
+
+Pocket ID can run at `http://localhost:1411` with passkeys (localhost is a
+secure context). Point Media Link's issuer at it and register a separate
+confidential client with callback `http://localhost:8080/auth/oidc/callback`.
+WebAuthn RP IDs differ between `localhost` and `auth.oonraid.com`, so a passkey
+enrolled locally will not work in production — enroll a production passkey
+after cutover. See `docs/auth.md` for the full local test flow.
+
+### Verification
+
+These checks confirm the documentation matches the implementation (steps 1–8
+were verified separately):
+
+- `grep -n 'OIDC_ISSUER\|OIDC_CLIENT\|OIDC_REDIRECT\|OIDC_SCOPES\|SESSION_' internal/config/config.go`
+  — every documented variable is read by `config.Load`.
+- `grep -n 'auth/oidc' internal/api/server.go` — `/auth/oidc/login`,
+  `/auth/oidc/callback` and `POST /auth/oidc/logout` are mounted.
+- `docker compose config` — the three services and two named volumes resolve;
+  no secret is baked into `compose.yaml`.
+- `go test ./... && go vet ./... && go build ./...` — documentation changes
+  must not break the build or tests.
+- At runtime: `curl https://media.oonraid.com/healthz` returns `{"status":"ok"}`
+  without credentials, `/api/v1/me` returns `"source":"oidc"` for a signed-in
+  browser, and a Bearer `ml_` token still works via `curl`.
+
+## Backups & Recovery
+
+### Volumes to back up
+- `medialink-data`: SQLite database (including WAL/SHM files)
+- `pocketid-data`: Pocket ID database and uploads
+
+### Backup Procedures
+- **SQLite**: Stop the container, then copy `/data/medialink.db` from the volume. Alternatively, use `sqlite3 .backup` from inside the container. The WAL/SHM files are recreated from the main DB.
+- **Pocket ID**: Use the built-in data export/import feature for portable backups.
+- **Postgres**: Use `pg_dump` against the configured database.
+
+### Security & Recovery
+- **Encryption Key**: Store `POCKETID_ENCRYPTION_KEY` in a password manager; without it, backups are unrecoverable.
+- **Lost Passkey**:
+  - Use a Pocket ID admin (on another device) to reset the user's passkeys.
+  - Use the `STATIC_API_KEY` to call the admin API (if configured).
+  - As a last resort, recreate the container with a fresh database (this loses identities but preserves Media Link data).
+
+### Verification
+- **Restore Test**: Perform a test restore once on a spare machine before relying on these procedures for production recovery.
 
 ## Development
 
@@ -283,8 +462,10 @@ internal/auth/            Principal, tokens, middleware
 internal/config/          Env parsing and DSN assembly
 internal/metadata/        Fetcher, OpenGraph parser, YouTube oEmbed, SSRF checks
 internal/model/           Domain types
+internal/oidc/            OIDC client: discovery, PKCE, ID token verification
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
+docs/auth.md              Full passkey/OIDC deployment and verification guide
 ```
 
 See `PLAN.md` for the original implementation plan and design decisions.

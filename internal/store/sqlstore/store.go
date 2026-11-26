@@ -716,6 +716,68 @@ func (s *SQLStore) TouchToken(ctx context.Context, id string, at time.Time) erro
 	return err
 }
 
+const sessionColumns = `id, subject, principal_id, created_at, expires_at, last_used_at, id_token_hint`
+
+// CreateSession stores a new server-side session.
+func (s *SQLStore) CreateSession(ctx context.Context, session *model.Session) error {
+	if session.ID == "" {
+		session.ID = uuid.NewString()
+	}
+	if session.CreatedAt == "" {
+		session.CreatedAt = nowString()
+	}
+	_, err := s.db.ExecContext(ctx, s.dialect.Query(`
+		INSERT INTO sessions (id, subject, principal_id, created_at, expires_at, id_token_hint)
+		VALUES (?, ?, ?, ?, ?, ?)`),
+		session.ID, session.Subject, session.PrincipalID, session.CreatedAt,
+		session.ExpiresAt, session.IDTokenHint,
+	)
+	return err
+}
+
+func scanSession(row scanner) (*model.Session, error) {
+	var session model.Session
+	var lastUsed sql.NullString
+	err := row.Scan(&session.ID, &session.Subject, &session.PrincipalID,
+		&session.CreatedAt, &session.ExpiresAt, &lastUsed, &session.IDTokenHint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if lastUsed.Valid {
+		v := lastUsed.String
+		session.LastUsedAt = &v
+	}
+	return &session, nil
+}
+
+// GetSession looks up a session by its cookie value.
+func (s *SQLStore) GetSession(ctx context.Context, id string) (*model.Session, error) {
+	row := s.db.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT "+sessionColumns+" FROM sessions WHERE id = ?"), id)
+	return scanSession(row)
+}
+
+// DeleteSession removes a session, reporting whether one existed.
+func (s *SQLStore) DeleteSession(ctx context.Context, id string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, s.dialect.Query(
+		"DELETE FROM sessions WHERE id = ?"), id)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+// TouchSession records the last time a session was used.
+func (s *SQLStore) TouchSession(ctx context.Context, id string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, s.dialect.Query(
+		"UPDATE sessions SET last_used_at = ? WHERE id = ?"), timeString(at), id)
+	return err
+}
+
 // Stats computes aggregate counts for the statistics endpoint.
 func (s *SQLStore) Stats(ctx context.Context) (*model.Stats, error) {
 	stats := &model.Stats{

@@ -3,14 +3,22 @@
 
 <section class="toolbar">
   <h1 class="eyebrow">Sign in</h1>
-  <p class="muted">Enter a Media Link API token to access your library.</p>
+  {{ if .MediaLink.OIDCEnabled }}
+  <p class="muted">Use your passkey to sign in with Pocket ID.</p>
+  <a class="btn primary" href="{{ .MediaLink.OIDCLoginURL }}">Sign in with Pocket ID</a>
+  {{ end }}
+  {{ if .MediaLink.ShowSignIn }}
+  <p class="muted {{ if .MediaLink.OIDCEnabled }}or-auth{{ end }}">Or enter a Media Link API token to access your library.</p>
+  <form id="session-form" class="toolbar">
+    <input id="session-form-token" type="password" placeholder="ml_…" autocomplete="off" required>
+    <button class="btn primary" type="submit">Sign in with token</button>
+    <p class="muted">
+      Create one with <code>medialink token create</code>, then paste the token here.
+    </p>
+  </form>
+  {{ else if not .MediaLink.OIDCEnabled }}
+  <p class="muted">Sign-in is managed by an upstream proxy.</p>
+  {{ end }}
 </section>
-<form id="session-form" class="toolbar">
-  <input id="session-form-token" type="password" placeholder="ml_…" autocomplete="off" required>
-  <button class="btn primary" type="submit">Sign in</button>
-  <p class="muted">
-    Create one with <code>medialink token create</code>, then paste the token here.
-  </p>
-</form>
 {{template "shellFoot" .}}
 {{end}}

@@ -4,8 +4,9 @@ Defines the persistence contract; backend-specific code is in subpackages.
 
 - `store.go` — the full `Store` interface: item CRUD + `ListItems`,
   tag list/get/create/rename/delete, token create/get-by-hash/list/revoke/touch,
-  `Stats`, `Ping`, `Close`. `ErrNotFound` and `IsNotFound()` let callers map
-  missing rows to 404s without depending on a driver.
+  session create/get/delete/touch, `Stats`, `Ping`, `Close`. `ErrNotFound` and
+  `IsNotFound()` let callers map missing rows to 404s without depending on a
+  driver.
 - `migrate.go` — `Migrate()` creates `schema_migrations` and applies each embedded
   migration not yet recorded, in a transaction per file, with dialect-rewritten
   SQL.

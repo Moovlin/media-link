@@ -13,6 +13,7 @@ import (
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/httpx"
 	"github.com/media-link/media-link/internal/metadata"
+	"github.com/media-link/media-link/internal/oidc"
 	"github.com/media-link/media-link/internal/store"
 	"github.com/media-link/media-link/internal/web"
 )
@@ -32,8 +33,9 @@ func New(
 	fetcher metadata.Fetcher,
 	authenticator *auth.Authenticator,
 	logger *slog.Logger,
+	oidcClient *oidc.Client,
 ) (*Server, error) {
-	h := handlers.New(st, fetcher, cfg, logger)
+	h := handlers.New(st, fetcher, cfg, logger, oidcClient)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -77,7 +79,16 @@ func New(
 		protected.Handle("GET /api/v1/stats", statsHandler)
 	}
 
-	mux.Handle("/api/v1/", authenticator.Middleware(protected))
+	mux.Handle("/api/v1/", authenticator.CSRF(authenticator.Middleware(protected)))
+
+	if oidcClient != nil {
+		oidcHandlers := handlers.NewOIDCHandlers(h, oidcClient)
+		oidcMux := http.NewServeMux()
+		oidcMux.HandleFunc("GET /auth/oidc/login", oidcHandlers.Login)
+		oidcMux.HandleFunc("GET /auth/oidc/callback", oidcHandlers.Callback)
+		oidcMux.Handle("POST /auth/oidc/logout", authenticator.CSRF(http.HandlerFunc(oidcHandlers.Logout)))
+		mux.Handle("/auth/oidc/", authenticator.OptionalAuth(oidcMux))
+	}
 
 	// Embed the web assets and mount the UI + static files. Assets are
 	// referenced with absolute /static/... paths so they load under any base

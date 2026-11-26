@@ -31,13 +31,16 @@ var MediaTypes = []string{
 
 // UIConfig is the small slice of server state the client needs at runtime.
 type UIConfig struct {
-	APIBase    string // base URL for API calls, e.g. "/api/v1" or "/app/api/v1"
-	UIBase     string // base path, e.g. "/app" (empty at the origin root)
-	ShowSignIn bool   // true when the token auth strategy is available
-	MetaFetch  bool   // whether metadata fetching is enabled
-	Version    string
-	MediaTypes []string // media type categories shared with the filter chips
-	NoURLTypes []string // media types that don't need a URL
+	APIBase       string // base URL for API calls, e.g. "/api/v1" or "/app/api/v1"
+	UIBase        string // base path, e.g. "/app" (empty at the origin root)
+	ShowSignIn    bool   // true when the token auth strategy is available
+	OIDCEnabled   bool   // true when OIDC passkey sign-in is available
+	OIDCLoginURL  string // link to start the OIDC flow
+	OIDCLogoutURL string // form action that ends the OIDC session
+	MetaFetch     bool   // whether metadata fetching is enabled
+	Version       string
+	MediaTypes    []string // media type categories shared with the filter chips
+	NoURLTypes    []string // media types that don't need a URL
 }
 
 // Handler renders UI pages and dispatches to sub-templates.
@@ -67,13 +70,16 @@ func New(cfg *config.Config, version string) (*Handler, error) {
 	h := &Handler{
 		templates: t,
 		cfg: UIConfig{
-			APIBase:    cfg.UIBasePath + "/api/v1",
-			UIBase:     cfg.UIBasePath,
-			ShowSignIn: cfg.HasTokenAuth(),
-			MetaFetch:  cfg.MetadataFetchEnabled,
-			Version:    version,
-			MediaTypes: MediaTypes,
-			NoURLTypes: model.MediaTypesWithoutURL,
+			APIBase:       cfg.UIBasePath + "/api/v1",
+			UIBase:        cfg.UIBasePath,
+			ShowSignIn:    cfg.HasTokenAuth(),
+			OIDCEnabled:   cfg.HasOIDCAuth(),
+			OIDCLoginURL:  cfg.UIBasePath + "/auth/oidc/login",
+			OIDCLogoutURL: cfg.UIBasePath + "/auth/oidc/logout",
+			MetaFetch:     cfg.MetadataFetchEnabled,
+			Version:       version,
+			MediaTypes:    MediaTypes,
+			NoURLTypes:    model.MediaTypesWithoutURL,
 		},
 	}
 	return h, nil

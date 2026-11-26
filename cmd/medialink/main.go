@@ -21,6 +21,7 @@ import (
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/metadata"
 	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/oidc"
 	"github.com/media-link/media-link/internal/store/opener"
 )
 
@@ -95,7 +96,21 @@ func serve(cfg *config.Config, logger *slog.Logger) error {
 
 	fetcher := metadata.New(cfg, logger)
 	authenticator := auth.New(st, cfg, logger)
-	apiServer, err := api.New(cfg, st, fetcher, authenticator, logger)
+
+	var oidcClient *oidc.Client
+	if cfg.HasOIDCAuth() {
+		discoveryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		oidcClient, err = oidc.NewClient(discoveryCtx, cfg.OIDCIssuer, cfg.OIDCClientID,
+			cfg.OIDCClientSecret, cfg.OIDCRedirectURL, cfg.OIDCScopes)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("oidc client: %w", err)
+		}
+		defer oidcClient.Close()
+		logger.Info("OIDC sign-in enabled", "issuer", cfg.OIDCIssuer)
+	}
+
+	apiServer, err := api.New(cfg, st, fetcher, authenticator, logger, oidcClient)
 	if err != nil {
 		return err
 	}

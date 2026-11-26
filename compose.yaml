@@ -15,15 +15,56 @@ services:
       MEDIALINK_DB_DSN: ${MEDIALINK_DB_DSN:-/data/medialink.db}
       MEDIALINK_LOG_LEVEL: ${MEDIALINK_LOG_LEVEL:-info}
       MEDIALINK_LOG_FORMAT: ${MEDIALINK_LOG_FORMAT:-text}
-      MEDIALINK_AUTH_STRATEGIES: ${MEDIALINK_AUTH_STRATEGIES:-token}
-      MEDIALINK_TRUSTED_PROXIES: ${MEDIALINK_TRUSTED_PROXIES:-}
+      MEDIALINK_AUTH_STRATEGIES: ${MEDIALINK_AUTH_STRATEGIES:-token,oidc,proxy}
+      MEDIALINK_TRUSTED_PROXIES: ${MEDIALINK_TRUSTED_PROXIES:-172.16.0.0/12}
+      # Set AUTH_STRATEGIES=token,oidc,proxy in .env to enable passkey login.
+      MEDIALINK_OIDC_ISSUER: https://auth.oonraid.com
+      MEDIALINK_OIDC_CLIENT_ID: ${MEDIALINK_OIDC_CLIENT_ID}
+      MEDIALINK_OIDC_CLIENT_SECRET: ${MEDIALINK_OIDC_CLIENT_SECRET}
+      MEDIALINK_OIDC_REDIRECT_URL: https://media.oonraid.com/auth/oidc/callback
+      MEDIALINK_OIDC_SCOPES: "openid,profile,email"
+      MEDIALINK_SESSION_COOKIE_NAME: ml_session
+      MEDIALINK_SESSION_DURATION: 24h
+      MEDIALINK_SESSION_SECURE: "true"
+      MEDIALINK_SESSION_SAMESITE: ${MEDIALINK_SESSION_SAMESITE:-lax}
       MEDIALINK_PROXY_USER_HEADERS: ${MEDIALINK_PROXY_USER_HEADERS:-Remote-User,X-Forwarded-User}
       MEDIALINK_METADATA_FETCH_ENABLED: ${MEDIALINK_METADATA_FETCH_ENABLED:-true}
       MEDIALINK_METADATA_FETCH_ON_CREATE: ${MEDIALINK_METADATA_FETCH_ON_CREATE:-false}
-      MEDIALINK_STATS_PUBLIC: ${MEDIALINK_STATS_PUBLIC:-false}
     volumes:
       - medialink-data:/data
     restart: unless-stopped
 
+  pocketid:
+    image: ghcr.io/pocket-id/pocket-id:v2
+    container_name: pocketid
+    environment:
+      APP_URL: https://auth.oonraid.com
+      ENCRYPTION_KEY: ${POCKETID_ENCRYPTION_KEY}
+      TRUSTED_PLATFORM: CF-Connecting-IP
+      TRUST_PROXY: "172.16.0.0/12"
+      ALLOW_USER_SIGNUPS: disabled
+      ALLOW_INSECURE_CALLBACK_URLS: "false"
+      ANALYTICS_DISABLED: "true"
+      VERSION_CHECK_DISABLED: "true"
+      UI_CONFIG_DISABLED: "true"
+    volumes:
+      - pocketid-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    restart: unless-stopped
+    depends_on:
+      - medialink
+      - pocketid
+
 volumes:
   medialink-data:
+  pocketid-data:

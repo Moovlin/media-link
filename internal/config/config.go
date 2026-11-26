@@ -45,11 +45,20 @@ type Config struct {
 	MetadataMaxConcurrency     int
 	MetadataRateLimitPerMinute int
 
-	AuthStrategies []string
-	TrustedProxies []*net.IPNet
-	ProxyHeaders   []string
-	StatsPublic    bool
-	UIBasePath     string // optional subpath (e.g. "/app") when served behind a proxy
+	AuthStrategies    []string
+	TrustedProxies    []*net.IPNet
+	ProxyHeaders      []string
+	StatsPublic       bool
+	UIBasePath        string // optional subpath (e.g. "/app") when served behind a proxy
+	OIDCIssuer        string
+	OIDCClientID      string
+	OIDCClientSecret  string
+	OIDCRedirectURL   string
+	OIDCScopes        []string
+	SessionCookieName string
+	SessionDuration   time.Duration
+	SessionSecure     bool
+	SessionSameSite   string
 }
 
 // Load reads, defaults and validates configuration from the environment.
@@ -74,6 +83,15 @@ func Load() (*Config, error) {
 		AuthStrategies:         envList("AUTH_STRATEGIES", []string{"token"}),
 		ProxyHeaders:           envList("PROXY_USER_HEADERS", []string{"Remote-User", "X-Forwarded-User"}),
 		UIBasePath:             envStr("UI_BASE_PATH", ""),
+		OIDCIssuer:             envStr("OIDC_ISSUER", "https://auth.oonraid.com"),
+		OIDCClientID:           envStr("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:       envStr("OIDC_CLIENT_SECRET", ""),
+		OIDCRedirectURL:        envStr("OIDC_REDIRECT_URL", "https://media.oonraid.com/auth/oidc/callback"),
+		OIDCScopes:             envList("OIDC_SCOPES", []string{"openid", "profile", "email"}),
+		SessionCookieName:      envStr("SESSION_COOKIE_NAME", "ml_session"),
+		SessionDuration:        24 * time.Hour,
+		SessionSecure:          envBool("SESSION_SECURE", true),
+		SessionSameSite:        envStr("SESSION_SAMESITE", "lax"),
 	}
 
 	var err error
@@ -104,6 +122,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.MetadataRateLimitPerMinute, err = envInt("METADATA_RATE_LIMIT_PER_MINUTE", 30); err != nil {
+		return nil, err
+	}
+	if c.SessionDuration, err = envDuration("SESSION_DURATION", 24*time.Hour); err != nil {
 		return nil, err
 	}
 
@@ -192,7 +213,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("MEDIALINK_LOG_FORMAT must be text or json")
 	}
 
-	knownStrategy := map[string]bool{"token": true, "proxy": true}
+	knownStrategy := map[string]bool{"token": true, "proxy": true, "oidc": true}
 	for _, s := range c.AuthStrategies {
 		if !knownStrategy[strings.ToLower(strings.TrimSpace(s))] {
 			return fmt.Errorf("MEDIALINK_AUTH_STRATEGIES contains unsupported strategy %q", s)
@@ -202,11 +223,28 @@ func (c *Config) validate() error {
 		return fmt.Errorf("MEDIALINK_AUTH_STRATEGIES must contain at least one strategy")
 	}
 	for _, s := range c.AuthStrategies {
-		if strings.EqualFold(s, "proxy") && len(c.TrustedProxies) == 0 {
+		if strings.EqualFold(strings.TrimSpace(s), "proxy") && len(c.TrustedProxies) == 0 {
 			return fmt.Errorf("MEDIALINK_TRUSTED_PROXIES must be set when proxy auth is enabled, otherwise headers could be spoofed")
+		}
+		if strings.EqualFold(strings.TrimSpace(s), "oidc") {
+			require("OIDC_ISSUER", c.OIDCIssuer)
+			require("OIDC_CLIENT_ID", c.OIDCClientID)
+			require("OIDC_REDIRECT_URL", c.OIDCRedirectURL)
+			require("OIDC_CLIENT_SECRET", c.OIDCClientSecret)
 		}
 	}
 
+	if c.SessionDuration <= 0 {
+		return fmt.Errorf("MEDIALINK_SESSION_DURATION must be positive")
+	}
+	if strings.TrimSpace(c.SessionCookieName) == "" {
+		return fmt.Errorf("MEDIALINK_SESSION_COOKIE_NAME must not be empty")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SessionSameSite)) {
+	case "lax", "strict", "none":
+	default:
+		return fmt.Errorf("MEDIALINK_SESSION_SAMESITE must be lax, strict or none")
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
 	}
@@ -224,6 +262,17 @@ func (c *Config) ListenAddr() string {
 func (c *Config) HasTokenAuth() bool {
 	for _, s := range c.AuthStrategies {
 		if strings.EqualFold(strings.TrimSpace(s), "token") {
+			return true
+		}
+	}
+	return false
+}
+
+// HasOIDCAuth reports whether the OIDC strategy is enabled. The auth client
+// and its HTTP routes are only wired up when this is true.
+func (c *Config) HasOIDCAuth() bool {
+	for _, s := range c.AuthStrategies {
+		if strings.EqualFold(strings.TrimSpace(s), "oidc") {
 			return true
 		}
 	}

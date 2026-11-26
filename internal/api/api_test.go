@@ -62,7 +62,7 @@ func newTestEnvWithFetcher(t *testing.T, cfg *config.Config, fetcher metadata.Fe
 		t.Fatalf("create token: %v", err)
 	}
 
-	server, err := api.New(cfg, st, fetcher, auth.New(st, cfg, logger), logger)
+	server, err := api.New(cfg, st, fetcher, auth.New(st, cfg, logger), logger, nil)
 	if err != nil {
 		t.Fatalf("build server: %v", err)
 	}
@@ -405,7 +405,7 @@ func TestBasePathRouting(t *testing.T) {
 		t.Fatalf("create token: %v", err)
 	}
 
-	srv, err := api.New(cfg, st, metadata.New(cfg, logger), auth.New(st, cfg, logger), logger)
+	srv, err := api.New(cfg, st, metadata.New(cfg, logger), auth.New(st, cfg, logger), logger, nil)
 	if err != nil {
 		t.Fatalf("build server: %v", err)
 	}

@@ -7,7 +7,8 @@ Embedded, versioned SQL schema files plus the loader that reads them.
   the filename prefix and returns files sorted by version; `Read(path)` returns
   the SQL text. `store.Migrate` applies what has not yet been recorded in
   `schema_migrations`.
-- `sqlite/` — migrations for the SQLite dialect.
+- `sqlite/` — migrations for the SQLite dialect (`0002_sessions` adds the
+  server-side session table and indexes).
 - `postgres/` — migrations for the Postgres dialect (currently identical).
 
 To add a schema change, create `000N_description.up.sql` in **both** dialect

@@ -10,7 +10,7 @@ Build a self-hosted CRUD app for storing links to arbitrary media (books, articl
 |---|---|
 | Language | Go (single binary) |
 | Interface | JSON API only in v1; reserve `web/` for a later server-rendered/htmx UI |
-| Auth | DB-backed API tokens first; middleware chain designed for proxy-header auth (Cloudflare tunnel + Pocket ID) and native OIDC later |
+| Auth | DB-backed API tokens, native OIDC/passkey sign-in (Pocket ID) and proxy-header auth behind Cloudflare Tunnel; middleware chain keeps handlers credential-agnostic |
 | Ownership | Single shared library in v1; tokens carry a `subject` field so per-user scoping can be added later |
 | Storage | SQLite (default) + Postgres (opt-in), behind one `Store` interface |
 | Postgres config | Both discrete env vars and a full `MEDIALINK_PG_URL`, with discrete vars overriding URL components |
@@ -75,7 +75,7 @@ Validation: absolute http(s) URL, rating bounds, media-type slug, tag normalizat
 
 - **Token mode (default)**: `Authorization: Bearer <token>`; SHA-256 hash lookup, revoked check, throttled `last_used_at` update. CLI: `medialink token create --name x`, `token list`, `token revoke <prefix>`. Raw token shown once; only the hash is stored.
 - **Proxy mode**: `AUTH_STRATEGIES=token,proxy` with configurable trusted headers (`Remote-User`, `X-Forwarded-User`) and a required `TRUSTED_PROXIES` CIDR allowlist to prevent header spoofing. This is the bridge for Cloudflare tunnel + Pocket ID (e.g. via oauth2-proxy/forward-auth).
-- **OIDC**: interface stub and config placeholder now; real implementation later. Handlers depend only on `auth.Principal` in context and never change.
+- **OIDC (implemented)**: confidential client in `internal/oidc` — authorization code + PKCE, discovery/JWKS, ID token signature/issuer/audience/expiry/nonce verification — with revocable DB-backed sessions in `internal/store` and `/auth/oidc/login|callback|logout` routes. Handlers still depend only on `auth.Principal` and never change. Full deployment details in `docs/auth.md` and the README's "Cloudflare Tunnel and Pocket ID" section.
 
 ## Metadata fetching
 
@@ -132,3 +132,18 @@ MEDIALINK_PG_URL=postgres://user:pass@host:5432/db?sslmode=require
 6. Statistics endpoint
 7. Postgres implementation, compose profile, env-based credentials, integration test path
 8. Polish: tests, CI, README, backup docs
+
+## Addendum: passkey protection (implemented)
+
+The passkey-protection plan (`~/.opencode/plan/passkey-protection.md`) is now
+implemented: Cloudflare Tunnel routes for `media.oonraid.com` and
+`auth.oonraid.com`, a `pocketid` service with two enrolled passkeys, and a
+native OIDC strategy in Media Link (PKCE, ID token verification, DB-backed
+sessions, CSRF guard, audit logging). `ml_` tokens and trusted-proxy auth remain
+valid alongside OIDC.
+
+Documentation lives in `README.md` ("Configuration" and "Cloudflare Tunnel and
+Pocket ID"), `docs/auth.md` (full setup, local development, security, recovery
+and verification checklist), `.env.example` (secret-free template) and the
+per-package `AGENT.md` files. The deployment phases were verified separately;
+`docs/auth.md` §9 lists the checks that keep these docs in sync with the code.

@@ -33,6 +33,11 @@ type Store interface {
 	RevokeToken(ctx context.Context, id string) (bool, error)
 	TouchToken(ctx context.Context, id string, at time.Time) error
 
+	CreateSession(ctx context.Context, session *model.Session) error
+	GetSession(ctx context.Context, id string) (*model.Session, error)
+	DeleteSession(ctx context.Context, id string) (bool, error)
+	TouchSession(ctx context.Context, id string, at time.Time) error
+
 	Stats(ctx context.Context) (*model.Stats, error)
 }
 

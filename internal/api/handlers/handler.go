@@ -12,6 +12,7 @@ import (
 	"github.com/media-link/media-link/internal/httpx"
 	"github.com/media-link/media-link/internal/metadata"
 	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/oidc"
 	"github.com/media-link/media-link/internal/store"
 )
 
@@ -24,16 +25,18 @@ type Handler struct {
 	cfg     *config.Config
 	logger  *slog.Logger
 	limiter *rateLimiter
+	oidc    *oidc.Client
 }
 
 // New creates a Handler.
-func New(st store.Store, fetcher metadata.Fetcher, cfg *config.Config, logger *slog.Logger) *Handler {
+func New(st store.Store, fetcher metadata.Fetcher, cfg *config.Config, logger *slog.Logger, oidcClient *oidc.Client) *Handler {
 	return &Handler{
 		store:   st,
 		fetcher: fetcher,
 		cfg:     cfg,
 		logger:  logger,
 		limiter: newRateLimiter(cfg.MetadataRateLimitPerMinute),
+		oidc:    oidcClient,
 	}
 }
 

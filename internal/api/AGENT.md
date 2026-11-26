@@ -6,10 +6,13 @@ handler tree.
 - `server.go` — `New()` builds the mux: public `GET /healthz`, `/readyz` (DB
   ping), `/version` (build info, db driver, auth strategies, metadata flag,
   `ui_base_path`); protected `/api/v1/*` routes wrapped in
-  `authenticator.Middleware`; `/api/v1/stats` is public only when
-  `MEDIALINK_STATS_PUBLIC=true`. Mounts the embedded UI handler and `/static/`
-  file server, and optionally wraps everything under `MEDIALINK_UI_BASE_PATH`
-  (`wrapBasePrefix`). Also contains `requestLogger` (skips health probes).
+  `authenticator.CSRF(authenticator.Middleware(...))`; `/api/v1/stats` is public
+  only when `MEDIALINK_STATS_PUBLIC=true`. When an OIDC client is supplied,
+  mounts `/auth/oidc/login`, `/auth/oidc/callback` and
+  `POST /auth/oidc/logout` under `authenticator.OptionalAuth`, with CSRF on the
+  logout POST. Mounts the embedded UI handler and `/static/` file server, and
+  optionally wraps everything under `MEDIALINK_UI_BASE_PATH` (`wrapBasePrefix`).
+  Also contains `requestLogger` (skips health probes).
 - `Server.Handler` is the top-level `http.Handler` consumed by `cmd/medialink`.
 - `Version` (default `"dev"`) is overridden at build time via `-ldflags`.
 - `api_test.go` — integration tests over a temp SQLite DB via `httptest`:
