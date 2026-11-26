@@ -5,7 +5,7 @@
   "description": "Media Link — self-hosted media link manager.",
   "scripts": {
     "test": "go test ./...",
-    "test:js": "node tests/close-button.test.js && node tests/create-modal.test.js && node tests/media-types.test.js && node tests/type-bar.test.js && node tests/search-create.test.js && node tests/search-filters.test.js && node tests/url-scrape.test.js"
+    "test:js": "node tests/close-button.test.js && node tests/create-modal.test.js && node tests/media-types.test.js && node tests/type-bar.test.js && node tests/search-create.test.js && node tests/search-filters.test.js && node tests/url-scrape.test.js && node tests/delete-item.test.js"
   },
   "devDependencies": {
     "jsdom": "^24.1.0"

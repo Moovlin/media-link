@@ -35,3 +35,22 @@
 </body>
 </html>
 {{end}}
+{{define "deleteModal"}}
+<!-- Delete confirm -->
+<div id="delete-modal" class="modal-overlay" hidden>
+  <div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-header">
+      <h2 id="delete-modal-title">Delete item</h2>
+      <button type="button" class="icon-btn" data-close="delete-modal" aria-label="Close" aria-hidden="true">×</button>
+    </div>
+    <div class="modal-body">
+      <p>Are you sure you want to delete <strong id="delete-target"></strong>? This cannot be undone.</p>
+      <input id="delete-id" type="hidden">
+      <div class="modal-actions">
+        <button id="delete-confirm" class="btn danger">Delete</button>
+        <button type="button" class="btn" data-close="delete-modal">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

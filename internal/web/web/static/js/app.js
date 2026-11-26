@@ -51,6 +51,9 @@
   var statsByType = [];
   var deletingId = null;
   var tagsList = [];
+  // Items currently rendered (list cards or detail view), keyed by id. Used
+  // by the delete dialog to name the item being removed.
+  var itemsById = {};
   var loadMoreCursor = null;
   var principal = null;
   var createMetaTimer = null;
@@ -543,6 +546,12 @@
       else if (action === "delete") { openDelete(id); }
       else if (action === "fetch") { fetchMetadataForItem(JSON.parse(btn.getAttribute("data-json"))); }
     });
+    // The detail page has its own delete button; reuse the same confirmation.
+    document.getElementById("item-view") && document
+      .getElementById("item-view").addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest('[data-action="delete"]') : null;
+      if (btn) openDelete(btn.getAttribute("data-id"));
+    });
     document.getElementById("tag-form") && document
       .getElementById("tag-form").addEventListener("submit", function (e) { e.preventDefault(); saveTag(); });
     document.getElementById("tags-body") && document
@@ -620,8 +629,10 @@
   }
 
   function navigate(path) {
-    path = path.replace(/^\//, "");
-    var target = BASE ? BASE + "/" + path : path;
+    path = (path || "").replace(/^\/+/, "");
+    // pushState resolves relative URLs against the current page, so an empty
+    // target would keep /item/{id}. Always navigate to an absolute path.
+    var target = BASE ? BASE + "/" + path : "/" + path;
     history.pushState({}, "", target);
     route();
   }
@@ -741,7 +752,11 @@
       if (!res.ok) { toast("Failed to load items.", "error"); return; }
       var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
       var html = "";
-      items.forEach(function (item) { html += renderCard(item); });
+      itemsById = {};
+      items.forEach(function (item) {
+        itemsById[item.id] = item;
+        html += renderCard(item);
+      });
       el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
       loadMoreCursor = res.data.cursor;
       var lm = document.getElementById("load-more");
@@ -798,6 +813,7 @@
     API.getItem(id).then(function (res) {
       if (!res.ok) { toast("Item not found.", "error"); navigate("/"); return; }
       var item = res.data;
+      itemsById[item.id] = item;
       var el = document.getElementById("item-view");
       el.innerHTML = renderDetail(item);
     }).catch(function () { toast("Network error.", "error"); });
@@ -1029,24 +1045,32 @@
   }
 
   function openDelete(id) {
+    var item = itemsById[id] || {};
+    var idEl = document.getElementById("delete-id");
+    var targetEl = document.getElementById("delete-target");
     deletingId = id;
-    document.getElementById("delete-id").value = id;
-    document.getElementById("delete-target").textContent =
-      (tagsList || []).filter(function (t) { return t.id === id; })[0].name || id;
+    if (idEl) idEl.value = id;
+    if (targetEl) targetEl.textContent = item.title || id;
     var deleteEl = document.getElementById("delete-modal");
     if (deleteEl) deleteEl.hidden = false;
   }
 
   function confirmDelete() {
-    if (deletingId) {
-      API.deleteItem(deletingId).then(function (res) {
-        if (!res.ok) { toast("Could not delete item.", "error"); return; }
-        toast("Item deleted.", "success");
-        if (location.pathname === "/item/" + deletingId) { navigate("/"); }
+    if (!deletingId) return;
+    var id = deletingId;
+    API.deleteItem(id).then(function (res) {
+      if (!res.ok) { toast("Could not delete item.", "error"); return; }
+      hide("delete-modal");
+      deletingId = null;
+      delete itemsById[id];
+      toast("Item deleted.", "success");
+      if (stripBase(location.pathname) === "/item/" + id) {
+        navigate("/"); // re-renders the list on the detail page
+      } else {
         renderList();
-        loadMediaTypes();
-      }).catch(function () { toast("Network error.", "error"); });
-    }
+      }
+      loadMediaTypes();
+    }).catch(function () { toast("Network error.", "error"); });
   }
 
   // ---- tags ----
