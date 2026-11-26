@@ -98,7 +98,11 @@ func New(
 		return nil, err
 	}
 	uiMux := http.NewServeMux()
-	uiMux.Handle("/", ui)
+	// The sign-in page stays public: a token is kept in browser storage, so
+	// only the form itself can collect it. Every other page requires a
+	// principal and redirects anonymous visitors back to the sign-in page.
+	uiMux.Handle("/session", authenticator.OptionalAuth(ui))
+	uiMux.Handle("/", authenticator.PageAuth(ui, cfg.UIBasePath+"/session"))
 
 	rootFS, err := subFS(web.WebFS, "web/static")
 	if err != nil {

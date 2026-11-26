@@ -97,6 +97,42 @@ func decode[T any](t *testing.T, recorder *httptest.ResponseRecorder) T {
 	return value
 }
 
+// TestPageAuthenticationGuard verifies anonymous visitors are redirected to
+// the sign-in page and that signed-in visitors see Sign out instead.
+func TestPageAuthenticationGuard(t *testing.T) {
+	env := newTestEnv(t)
+
+	// The sign-in form must stay reachable without credentials, otherwise a
+	// browser with only a localStorage token could never sign in.
+	rec := env.do(t, http.MethodGet, "/session", "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "medialink token create") {
+		t.Fatalf("anonymous /session: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// A protected page redirects, preserving the original path and query.
+	rec = env.do(t, http.MethodGet, "/tags?tag=alpha", "", false)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("anonymous /tags: status = %d, want 302", rec.Code)
+	}
+	want := "/session?redirect=%2Ftags%3Ftag%3Dalpha"
+	if loc := rec.Header().Get("Location"); loc != want {
+		t.Errorf("redirect Location = %q, want %q", loc, want)
+	}
+
+	// Authenticated pages render Sign out and no sign-in controls.
+	rec = env.do(t, http.MethodGet, "/", "", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signed-in /: status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, ">Sign out<") || !strings.Contains(body, "data-clear-token") {
+		t.Errorf("signed-in page should offer Sign out, got %s", body)
+	}
+	if strings.Contains(body, "data-sign-in-link") {
+		t.Errorf("signed-in page should hide sign-in links, got %s", body)
+	}
+}
+
 func TestAuthRequired(t *testing.T) {
 	env := newTestEnv(t)
 	if got := env.do(t, http.MethodGet, "/api/v1/items", "", false).Code; got != http.StatusUnauthorized {
@@ -423,11 +459,26 @@ func TestBasePathRouting(t *testing.T) {
 		t.Errorf("expected sign-in form under base path, got %q", rec.Body.String())
 	}
 
-	// With prefix: /app/tags renders the tags page.
+	// Anonymous pages redirect to the sign-in page with a safe return URL.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/tags", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /app/tags anonymous: status = %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/app/session?redirect=%2Fapp%2Ftags" {
+		t.Errorf("redirect Location = %q, want /app/session?redirect=%%2Fapp%%2Ftags", loc)
+	}
+
+	// With a valid token the tags page renders and offers Sign out instead.
+	rec = httptest.NewRecorder()
+	tagsReq := httptest.NewRequest(http.MethodGet, "/app/tags", nil)
+	tagsReq.Header.Set("Authorization", "Bearer "+raw)
+	h.ServeHTTP(rec, tagsReq)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Loading tags") {
 		t.Errorf("expected tags page under base path, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Sign out") || strings.Contains(rec.Body.String(), "data-sign-in-link") {
+		t.Errorf("signed-in page should offer Sign out and hide sign-in links, got %s", rec.Body.String())
 	}
 
 	// Without prefix: /session still works at the origin root.

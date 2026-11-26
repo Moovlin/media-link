@@ -18,8 +18,12 @@ credential mechanism.
   requires the request's IP to fall within a `MEDIALINK_TRUSTED_PROXIES` CIDR,
   then reads the first configured identity header.
   `OptionalAuth` attaches a principal when present but never rejects (used by
-  the UI and OIDC endpoints). `CSRF` rejects unsafe methods that carry the OIDC
-  cookie unless `Origin`/`Referer`/`Sec-Fetch-Site` match the request origin;
+  the sign-in page and OIDC endpoints). `PageAuth` attaches a principal to
+  server-rendered pages and redirects anonymous visitors to the sign-in page
+  with a `?redirect=` return URL; the sign-in page stays outside it so a token
+  stored in the browser can still be entered. `CSRF` rejects unsafe methods
+  that carry the OIDC cookie unless `Origin`/`Referer`/`Sec-Fetch-Site` match
+  the request origin;
   token-only API clients are unaffected.
 - `token_test.go` — token generation/hash tests.
 - `middleware_test.go` — OIDC session principal, expired-cookie clearing,

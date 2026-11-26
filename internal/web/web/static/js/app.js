@@ -651,6 +651,7 @@
         localStorage.removeItem("medialink-token");
         principal = null;
         renderPrincipal();
+        goToSignIn();
       }
       if (e.target.classList && e.target.classList.contains("modal-overlay")) {
         hide(e.target.id);
@@ -715,7 +716,25 @@
     route();
   }
 
-  function renderSession() {}
+  function renderSession() {
+    // Carry the return URL into the OIDC flow so passkey users land where
+    // they were headed, just like token users do.
+    var target = redirectParam();
+    if (target) {
+      document.querySelectorAll('a[href*="/auth/oidc/login"]').forEach(function (link) {
+        var original = link.getAttribute("data-login-href");
+        if (!original) {
+          original = link.getAttribute("href") || "";
+          link.setAttribute("data-login-href", original);
+        }
+        link.setAttribute("href", original + (original.indexOf("?") === -1 ? "?" : "&") +
+          "redirect=" + encodeURIComponent(target));
+      });
+    }
+    // Already signed in? Skip the sign-in form and return to where the user
+    // was headed. The boot-time /me check calls this again once it resolves.
+    if (principal && principal.subject) goFromSignIn();
+  }
 
   function route() {
     var path = stripBase(location.pathname);
@@ -731,19 +750,96 @@
     return MEDIA_LINK.OIDCLogoutURL || (BASE + "/auth/oidc/logout");
   }
 
+  function signInURL() {
+    return (MEDIA_LINK.UIBase || "") + "/session";
+  }
+
+  // Only accept local paths from the "redirect" query parameter so the
+  // sign-in page cannot be used as an open redirect.
+  function localPath(value) {
+    if (!value || value.charAt(0) !== "/" || value.indexOf("//") === 0) return "";
+    // Some browsers treat backslashes as slashes when resolving a URL, which
+    // could turn "/\evil.example" into a protocol-relative off-site link.
+    if (value.indexOf("\\") !== -1) return "";
+    return value;
+  }
+
+  function redirectParam() {
+    var m = /[?&]redirect=([^&]*)/.exec(location.search || "");
+    if (!m) return "";
+    try { return localPath(decodeURIComponent(m[1].replace(/\+/g, " "))); }
+    catch (e) { return ""; }
+  }
+
+  function destinationURL() {
+    return redirectParam() || (BASE ? BASE + "/" : "/");
+  }
+
+  function signInPageURL() {
+    if (stripBase(location.pathname) === "/session") return "";
+    var back = location.pathname + (location.search || "");
+    return signInURL() + "?redirect=" + encodeURIComponent(back);
+  }
+
+  function goToSignIn() {
+    var url = signInPageURL();
+    if (!url) return;
+    try { location.replace(url); } catch (e) { /* jsdom without navigation */ }
+  }
+
+  // Navigating with history (instead of a document request) after a token
+  // sign-in matters: the token lives in localStorage, so a fresh page request
+  // would not be authenticated and would bounce back to the sign-in page.
+  function goFromSignIn() {
+    var target = destinationURL();
+    try {
+      history.replaceState({}, "", target);
+      route();
+    } catch (e) {
+      try { location.replace(target); } catch (e2) { /* jsdom without navigation */ }
+    }
+  }
+
   function renderPrincipal() {
+    var signedIn = !!(principal && principal.subject);
+    document.querySelectorAll("[data-sign-in-link]").forEach(function (link) {
+      link.hidden = signedIn;
+    });
+
+    // Signed-out visitors get the sign-in controls in the header; signed-in
+    // visitors get a clean header and sign out from the hamburger menu.
+    var authBar = document.querySelector(".auth-bar");
+    if (authBar) authBar.hidden = signedIn;
+
+    var drawerUser = document.getElementById("drawer-user");
+    if (drawerUser) {
+      drawerUser.hidden = !signedIn;
+      if (signedIn) {
+        var subject = drawerUser.querySelector(".drawer-subject");
+        if (subject) subject.textContent = principal.subject;
+        var source = drawerUser.querySelector(".drawer-source");
+        if (source) source.textContent = "(" + (principal.source || "token") + ")";
+      }
+    }
+    var drawerAuth = document.getElementById("drawer-auth");
+    if (drawerAuth) {
+      drawerAuth.hidden = !signedIn;
+      if (signedIn) {
+        if (principal.source === "oidc") {
+          drawerAuth.innerHTML = '<form class="auth-form" method="post" action="' + esc(logoutURL()) + '">' +
+            '<button class="btn btn-small" type="submit">Sign out</button></form>';
+        } else {
+          drawerAuth.innerHTML = '<button class="btn btn-small" type="button" data-clear-token>Sign out</button>';
+        }
+      } else {
+        drawerAuth.innerHTML = "";
+      }
+    }
+
     var el = document.querySelector(".auth");
     if (!el) return;
-    if (principal && principal.subject) {
-      var html = "Signed in as <strong class=\"subject\">" + esc(principal.subject) +
-        "</strong> <span class=\"auth-source\">" + esc(principal.source || "token") + "</span>";
-      if (principal.source === "oidc") {
-        html += '<form class="auth-form" method="post" action="' + esc(logoutURL()) + '">' +
-          '<button class="btn btn-small" type="submit">Sign out</button></form>';
-      } else {
-        html += '<button class="btn btn-small" type="button" data-clear-token>Sign out</button>';
-      }
-      el.innerHTML = html;
+    if (signedIn) {
+      el.innerHTML = "";
     } else if (MEDIA_LINK.OIDCEnabled) {
       var login = MEDIA_LINK.OIDCLoginURL || (BASE + "/auth/oidc/login");
       el.innerHTML = '<a class="btn btn-small primary" href="' + esc(login) + '">Sign in with Pocket ID</a>';
@@ -1278,14 +1374,15 @@
         principal = res.data;
         renderPrincipal();
         toast("Signed in.", "success");
-        try {
-          location.replace(location.pathname === "/session" ? (BASE ? BASE + "/" : "/") : location.pathname);
-        } catch (e) { /* ignore environments without navigation */ }
+        goFromSignIn();
       } else {
         localStorage.removeItem("medialink-token");
         toast("That token is invalid or revoked.", "error");
       }
-    }).catch(function () { toast("Network error.", "error"); });
+    }).catch(function () {
+      localStorage.removeItem("medialink-token");
+      toast("Network error.", "error");
+    });
   }
 
   // ---- drawer (mobile nav) ----
@@ -1347,22 +1444,27 @@
     syncFilterInputs();
     route();
     loadMediaTypes();
-    var t = window.MediaLinkToken();
-    // With OIDC enabled there may be a session cookie but no stored token, so
-    // always ask /me who the current principal is.
-    if (t || MEDIA_LINK.OIDCEnabled) {
-      try {
+    var t = typeof window.MediaLinkToken === "function" ? window.MediaLinkToken() : "";
+    // Ask /me who the current principal is on every page: a token lives in
+    // localStorage (invisible to the server), while an OIDC cookie or proxy
+    // header may be present without a stored token. This reconciles both and
+    // keeps the header/drawer in sync with the actual auth state.
+    try {
+      if (typeof API.me === "function") {
         API.me().then(function (res) {
           if (res.ok) {
             principal = res.data;
             renderPrincipal();
-          } else if (t) {
-            localStorage.removeItem("medialink-token");
-            toast("Your saved token is no longer valid.", "error");
+            if (stripBase(location.pathname) === "/session") goFromSignIn();
+          } else {
+            if (t) localStorage.removeItem("medialink-token");
+            principal = null;
+            renderPrincipal();
+            goToSignIn();
           }
         }).catch(function () { /* ignore network errors at boot */ });
-      } catch (e) { /* ignore environments without fetch */ }
-    }
+      }
+    } catch (e) { /* ignore environments without fetch/API.me */ }
   }
 
   document.addEventListener("DOMContentLoaded", init);

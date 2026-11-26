@@ -63,6 +63,36 @@ func (a *Authenticator) OptionalAuth(next http.Handler) http.Handler {
 	})
 }
 
+// PageAuth attaches the current principal to the request context for
+// server-rendered pages and redirects anonymous visitors to signInPath with a
+// safe return URL. The sign-in page itself must stay outside this guard: token
+// credentials live in the browser, so a page request cannot carry them and
+// must be allowed to reach the form where the token is entered.
+func (a *Authenticator) PageAuth(next http.Handler, signInPath string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, err := a.authenticate(w, r)
+		if err != nil {
+			a.logger.Debug("page auth failed", "error", err)
+		}
+		if principal == nil {
+			// r.URL.Path has already had the UI base path stripped, so put it
+			// back before handing the return URL to the sign-in page.
+			base := strings.TrimSuffix(signInPath, "/session")
+			returnTo := base + r.URL.Path
+			if r.URL.RawQuery != "" {
+				returnTo += "?" + r.URL.RawQuery
+			}
+			target := signInPath
+			if returnTo != signInPath {
+				target += "?redirect=" + url.QueryEscape(returnTo)
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		a.serve(w, r, next, principal)
+	})
+}
+
 // CSRF rejects state-changing requests that carry the OIDC session cookie when
 // they do not originate from this app. Token-authenticated API clients do not
 // send the cookie and are unaffected. SameSite cookies provide the first line

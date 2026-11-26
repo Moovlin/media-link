@@ -13,28 +13,32 @@
   <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="drawer" aria-label="Open menu">☰</button>
   <div class="drawer-backdrop" id="drawer-backdrop"></div>
   <nav class="drawer" id="drawer">
-    {{ if .Principal }}<div class="drawer-user">Signed in as <strong>{{ .Principal.Subject }}</strong> <span class="muted">({{ .Principal.Source }})</span></div>{{ end }}
+    {{ if .Principal }}<div class="drawer-user" id="drawer-user">Signed in as <strong class="drawer-subject">{{ .Principal.Subject }}</strong> <span class="muted drawer-source">({{ .Principal.Source }})</span></div>{{ else }}<div class="drawer-user" id="drawer-user" hidden>Signed in as <strong class="drawer-subject"></strong> <span class="muted drawer-source"></span></div>{{ end }}
+    <div class="drawer-auth" id="drawer-auth" {{ if not .Principal }}hidden{{ end }}>
+      {{ if .Principal }}
+        {{ if eq .Principal.Source "oidc" }}
+        <form class="auth-form" method="post" action="{{ .MediaLink.OIDCLogoutURL }}">
+          <button class="btn btn-small" type="submit">Sign out</button>
+        </form>
+        {{ else }}
+        <button class="btn btn-small" type="button" data-clear-token>Sign out</button>
+        {{ end }}
+      {{ end }}
+    </div>
     <a href="{{ .MediaLink.UIBase }}/">Items</a>
     <a href="{{ .MediaLink.UIBase }}/tags">Tags</a>
     <a href="{{ .MediaLink.UIBase }}/stats">Stats</a>
-    {{ if .MediaLink.ShowSignIn }}<a href="{{ .MediaLink.UIBase }}/session">Sign in with token</a>{{ end }}
-    {{ if .MediaLink.OIDCEnabled }}<a href="{{ .MediaLink.OIDCLoginURL }}">Sign in with Pocket ID</a>{{ end }}
+    {{ if and (not .Principal) .MediaLink.ShowSignIn }}<a href="{{ .MediaLink.UIBase }}/session" data-sign-in-link>Sign in with token</a>{{ end }}
+    {{ if and (not .Principal) .MediaLink.OIDCEnabled }}<a href="{{ .MediaLink.OIDCLoginURL }}" data-sign-in-link>Sign in with Pocket ID</a>{{ end }}
   </nav>
   <main class="content">
-  <div class="auth-bar"><div class="auth">
-    {{ if .Principal }}
-      Signed in as <strong class="subject">{{ .Principal.Subject }}</strong> <span class="auth-source">{{ .Principal.Source }}</span>
-      {{ if eq .Principal.Source "oidc" }}
-      <form class="auth-form" method="post" action="{{ .MediaLink.OIDCLogoutURL }}">
-        <button class="btn btn-small" type="submit">Sign out</button>
-      </form>
-      {{ else }}
-      <button class="btn btn-small" type="button" data-clear-token>Sign out</button>
-      {{ end }}
-    {{ else if .MediaLink.OIDCEnabled }}
+  <div class="auth-bar" {{ if .Principal }}hidden{{ end }}><div class="auth">
+    {{ if not .Principal }}
+    {{ if .MediaLink.OIDCEnabled }}
       <a class="btn btn-small primary" href="{{ .MediaLink.OIDCLoginURL }}">Sign in with Pocket ID</a>
     {{ else if .MediaLink.ShowSignIn }}
       <a class="btn btn-small" href="{{ .MediaLink.UIBase }}/session">Sign in</a>
+    {{ end }}
     {{ end }}
   </div></div>
 {{end}}

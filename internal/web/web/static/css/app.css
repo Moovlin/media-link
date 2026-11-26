@@ -208,6 +208,11 @@ a:hover {
   color: var(--text);
 }
 
+.drawer-auth {
+  padding: 0.25rem 0.75rem 0.75rem;
+  margin-bottom: 0.4rem;
+}
+
 .drawer a {
   display: block;
   padding: 0.6rem 0.75rem;
@@ -245,16 +250,6 @@ a:hover {
   gap: 0.5rem;
   color: var(--muted);
   font-size: 0.82rem;
-}
-
-.auth .subject {
-  color: var(--text);
-}
-
-.auth-source {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
 }
 
 .auth-form {
