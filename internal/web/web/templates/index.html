@@ -3,43 +3,85 @@
 
 <section class="toolbar">
   <form id="filter-form" class="filters" role="search">
-    <input id="f-q" class="f-q" type="search" placeholder="Search title, URL, notes…" autocomplete="off">
-    <fieldset class="chip-group" role="group" aria-label="Media type">
-      <legend class="visually-hidden">Media type</legend>
-      <button type="button" class="chip" data-filter="type" data-value="book" aria-pressed="false">book</button>
-      <button type="button" class="chip" data-filter="type" data-value="movie" aria-pressed="false">movie</button>
-      <button type="button" class="chip" data-filter="type" data-value="tv_show" aria-pressed="false">tv_show</button>
-      <button type="button" class="chip" data-filter="type" data-value="youtube_video" aria-pressed="false">youtube_video</button>
-      <button type="button" class="chip" data-filter="type" data-value="article" aria-pressed="false">article</button>
-      <button type="button" class="chip" data-filter="type" data-value="podcast" aria-pressed="false">podcast</button>
-      <button type="button" class="chip" data-filter="type" data-value="audio" aria-pressed="false">audio</button>
-      <button type="button" class="chip" data-filter="type" data-value="website" aria-pressed="false">website</button>
-      <button type="button" class="chip" data-filter="type" data-value="other" aria-pressed="false">other</button>
-    </fieldset>
-    <fieldset class="chip-group" role="group" aria-label="Status">
-      <legend class="visually-hidden">Status</legend>
-      <button type="button" class="chip" data-filter="status" data-value="planned" aria-pressed="false">planned</button>
-      <button type="button" class="chip" data-filter="status" data-value="in_progress" aria-pressed="false">in_progress</button>
-      <button type="button" class="chip" data-filter="status" data-value="done" aria-pressed="false">done</button>
-      <button type="button" class="chip" data-filter="status" data-value="archived" aria-pressed="false">archived</button>
-    </fieldset>
-    <label class="rating">
-      <span class="visually-hidden">Rating range</span>
-      <input id="f-min-rating" type="number" min="1" max="5" step="1" placeholder="min">
-      <span class="rating-sep">–</span>
-      <input id="f-max-rating" type="number" min="1" max="5" step="1" placeholder="max">
-    </label>
-    <select id="f-sort">
-      <option value="created_at">Newest</option>
-      <option value="updated_at">Recently changed</option>
-      <option value="title">Title A–Z</option>
-      <option value="rating">Rating</option>
-    </select>
-    <select id="f-order">
-      <option value="desc">Descending</option>
-      <option value="asc">Ascending</option>
-    </select>
-    <button id="f-apply" class="btn">Apply</button>
+    <div class="searchbar">
+      <label class="search-field">
+        <span class="visually-hidden">Search items</span>
+        <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <circle cx="9" cy="9" r="6"></circle>
+          <path d="m13.5 13.5 4 4"></path>
+        </svg>
+        <input id="f-q" class="f-q" type="search" placeholder="Search title, URL, notes…" autocomplete="off">
+      </label>
+
+      <label class="field status-field">
+        <span class="visually-hidden">Status</span>
+        <select id="f-status">
+          <option value="">All statuses</option>
+          <option value="planned">Planned</option>
+          <option value="in_progress">In progress</option>
+          <option value="done">Done</option>
+          <option value="archived">Archived</option>
+        </select>
+      </label>
+
+      <button id="f-toggle" class="btn filter-toggle" type="button"
+              aria-expanded="false" aria-controls="filter-advanced">
+        Filters
+        <span id="f-count" class="filter-count" hidden>0</span>
+        <svg class="chevron" viewBox="0 0 12 8" aria-hidden="true" focusable="false">
+          <path d="M1 1.5 6 6.5l5-5"></path>
+        </svg>
+      </button>
+    </div>
+
+    <div id="filter-advanced" class="filter-panel" role="group"
+         aria-label="More filters" hidden>
+      <label class="field">
+        <span>Media type</span>
+        <select id="f-type">
+          <option value="">All media types</option>
+          {{range .MediaTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+      </label>
+
+      <div class="field">
+        <span id="f-rating-label">Rating</span>
+        <div class="rating" role="group" aria-labelledby="f-rating-label">
+          <select id="f-min-rating" aria-label="Minimum rating">
+            <option value="">Any</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select>
+          <span class="rating-sep" aria-hidden="true">–</span>
+          <select id="f-max-rating" aria-label="Maximum rating">
+            <option value="">Any</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Sort by</span>
+        <select id="f-sort">
+          <option value="created_at:desc">Newest first</option>
+          <option value="created_at:asc">Oldest first</option>
+          <option value="updated_at:desc">Recently changed</option>
+          <option value="title:asc">Title A–Z</option>
+          <option value="title:desc">Title Z–A</option>
+          <option value="rating:desc">Highest rated</option>
+          <option value="rating:asc">Lowest rated</option>
+        </select>
+      </label>
+
+      <button id="f-clear" class="btn ghost" type="button">Clear filters</button>
+    </div>
   </form>
 
   <div class="actions">
@@ -63,17 +105,29 @@
       <h2 id="create-modal-title">New item</h2>
       <button type="button" class="icon-btn" data-close="create-modal" aria-label="Close" aria-hidden="true">×</button>
     </div>
-    <form id="create-form" class="modal-body">
+    <form id="create-form" class="modal-body" novalidate>
       <input id="c-title" type="text" placeholder="Title" required>
-      <input id="c-url" type="url" placeholder="https://…" required>
-      <input id="c-media-type" type="text" placeholder="media_type (e.g. movie)" value="other">
+      <label class="field" id="c-url-field">
+        <span class="visually-hidden">Link</span>
+        <input id="c-url" type="url" placeholder="https://…" required>
+      </label>
+      {{if .MetaFetch}}<button type="button" class="btn btn-small" id="c-fetch-meta">Fetch title &amp; description</button>{{end}}
+      <label class="field">
+        <span class="visually-hidden">Media type</span>
+        <select id="c-media-type">
+          {{range .MediaTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+      </label>
       <select id="c-status">
         <option value="planned">planned</option>
         <option value="in_progress">in_progress</option>
         <option value="done">done</option>
         <option value="archived">archived</option>
       </select>
-      <input id="c-rating" type="number" min="1" max="5" step="1" placeholder="rating">
+      <label class="field" id="c-rating-field" hidden>
+        <span class="visually-hidden">Rating</span>
+        <input id="c-rating" type="number" min="1" max="5" step="1" placeholder="rating">
+      </label>
       <input id="c-tags" type="text" placeholder="tags (comma separated)">
       <textarea id="c-notes" placeholder="Notes"></textarea>
       <textarea id="c-description" placeholder="Description"></textarea>
@@ -93,10 +147,18 @@
       <h2 id="edit-modal-title">Edit item</h2>
       <button type="button" class="icon-btn" data-close="edit-modal" aria-label="Close" aria-hidden="true">×</button>
     </div>
-    <form id="edit-form" class="modal-body">
+    <form id="edit-form" class="modal-body" novalidate>
       <input id="e-title" type="text" placeholder="Title" required>
-      <input id="e-url" type="url" placeholder="https://…" required>
-      <input id="e-media-type" type="text" placeholder="media_type (e.g. movie)" value="other">
+      <label class="field" id="e-url-field">
+        <span class="visually-hidden">Link</span>
+        <input id="e-url" type="url" placeholder="https://…" required>
+      </label>
+      <label class="field">
+        <span class="visually-hidden">Media type</span>
+        <select id="e-media-type">
+          {{range .MediaTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+      </label>
       <select id="e-status">
         <option value="planned">planned</option>
         <option value="in_progress">in_progress</option>

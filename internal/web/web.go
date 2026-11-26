@@ -10,6 +10,7 @@ import (
 
 	"github.com/media-link/media-link/internal/auth"
 	"github.com/media-link/media-link/internal/config"
+	"github.com/media-link/media-link/internal/model"
 )
 
 //go:embed web
@@ -20,6 +21,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Serve(w, r)
 }
 
+// MediaTypes is the single source of truth for the media type categories. It is
+// shared by the filter chips on the dashboard and the media_type selects in the
+// create/edit modals so the two always offer the same choices.
+var MediaTypes = []string{
+	"book", "movie", "tv_show", "youtube_video",
+	"article", "podcast", "audio", "website", "other",
+}
+
 // UIConfig is the small slice of server state the client needs at runtime.
 type UIConfig struct {
 	APIBase    string // base URL for API calls, e.g. "/api/v1" or "/app/api/v1"
@@ -27,6 +36,8 @@ type UIConfig struct {
 	ShowSignIn bool   // true when the token auth strategy is available
 	MetaFetch  bool   // whether metadata fetching is enabled
 	Version    string
+	MediaTypes []string // media type categories shared with the filter chips
+	NoURLTypes []string // media types that don't need a URL
 }
 
 // Handler renders UI pages and dispatches to sub-templates.
@@ -61,6 +72,8 @@ func New(cfg *config.Config, version string) (*Handler, error) {
 			ShowSignIn: cfg.HasTokenAuth(),
 			MetaFetch:  cfg.MetadataFetchEnabled,
 			Version:    version,
+			MediaTypes: MediaTypes,
+			NoURLTypes: model.MediaTypesWithoutURL,
 		},
 	}
 	return h, nil
@@ -100,11 +113,12 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string) {
 		"session": "Sign in",
 	}
 	data := map[string]any{
-		"Title":     titles[name],
-		"Active":    r.URL.Path,
-		"Principal": p,
-		"BrandText": "🔗 Media Link",
-		"MediaLink": h.cfg,
+		"Title":      titles[name],
+		"Active":     r.URL.Path,
+		"Principal":  p,
+		"BrandText":  "🔗 Media Link",
+		"MediaLink":  h.cfg,
+		"MediaTypes": h.cfg.MediaTypes,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := h.templates.ExecuteTemplate(w, name, data); err != nil {

@@ -9,13 +9,15 @@
   var META_FETCH = !!MEDIA_LINK.MetaFetch;
   var STATUS_OPTIONS = ["planned", "in_progress", "done", "archived"];
   var MEDIA_TYPES = ["book", "movie", "tv_show", "youtube_video", "article", "podcast", "audio", "website", "other"];
+  var mediaTypes = MEDIA_TYPES.slice();
+  var NO_URL_TYPES = MEDIA_LINK.NoURLTypes || ["book", "movie", "tv_show"];
 
   var state = {
     q: "",
     types: [],
     statuses: [],
-    minRating: "",
-    maxRating: "",
+    min_rating: "",
+    max_rating: "",
     sort: "created_at",
     order: "desc",
     cursor: "",
@@ -27,6 +29,15 @@
   var tagsList = [];
   var loadMoreCursor = null;
   var principal = null;
+  var createMetaTimer = null;
+  var createMetaSeq = 0;
+  var createMetaUrl = "";
+  var createTitleAuto = "";
+  var createDescriptionAuto = "";
+  var createTitleTouched = false;
+  var createDescriptionTouched = false;
+  var createOnEmptyPending = false;
+  var createOnEmptyQuery = "";
 
   // ---- helpers ----
   function esc(s) {
@@ -40,10 +51,7 @@
     return Array.from(document.querySelectorAll("#" + id + " option:checked")).map(function (o) { return o.value; });
   }
   // Chips use aria-pressed to mark the currently-selected values.
-  function pressed(id) {
-    return Array.from(document.querySelectorAll("[data-filter='" + id + "'][aria-pressed='true']"))
-      .map(function (c) { return c.getAttribute("data-value"); });
-  }
+
   function setVal(id, v) {
     var el = document.getElementById(id);
     if (el) el.value = v === "" ? "" : v;
@@ -54,7 +62,8 @@
     t.className = "toast " + type;
     t.textContent = msg;
     var c = document.getElementById("toast-container");
-    if (!c) { c = document.createElement("div"); c.id = "toast-container"; document.body.appendChild(c); }
+    if (!c) { c = document.createElement("div"); c.id = "toast-container"; c.className = "toast-container"; document.body.appendChild(c); }
+    if (c && !c.classList.contains("toast-container")) c.classList.add("toast-container");
     c.appendChild(t);
     setTimeout(function () {
       t.style.transition = "opacity .3s";
@@ -62,73 +71,424 @@
       setTimeout(function () { t.remove(); }, 300);
     }, 4000);
   }
+  function getMetaFetch() {
+    return (window.MediaLink && window.MediaLink.MetaFetch !== undefined) ? window.MediaLink.MetaFetch : META_FETCH;
+  }
   function starsHTML(n) {
     n = n || 0;
     var full = "", empty = "";
     for (var i = 1; i <= 5; i++) { full += i <= n ? "\u2605" : "\u2606"; }
     return '<span class="stars">' + full + '<span class="empty">' + empty + "</span></span>";
+
   }
   function badgeClass(status) {
     return STATUS_OPTIONS.indexOf(status) !== -1 ? status : "other";
+  }
+  function cancelCreateMetadataFetch() {
+    if (createMetaTimer) {
+      clearTimeout(createMetaTimer);
+      createMetaTimer = null;
+    }
+    createMetaSeq++;   // invalidate in-flight response
+    createMetaUrl = "";
+  }
+
+  function lastAutoValue(input, autoValue) {
+    return !!input && !!(autoValue && input.value === autoValue);
+  }
+  function normalizeSearchURL(raw) {
+    raw = (raw || "").trim();
+    if (!raw) return "";
+    if (isScrapeableURL(raw)) return raw;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
+    var candidate = "https://" + raw.replace(/^\/+/, "");
+    return isScrapeableURL(candidate) ? candidate : "";
+  }
+  function normalizeSearchURL(raw) {
+    raw = (raw || "").trim();
+    if (!raw) return "";
+    if (isScrapeableURL(raw)) return raw;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
+    var candidate = "https://" + raw.replace(/^\/+/, "");
+    return isScrapeableURL(candidate) ? candidate : "";
+  }
+
+
+  function scheduleCreateMetadataFetch() {
+    if (createMetaTimer) {
+      clearTimeout(createMetaTimer);
+      createMetaTimer = null;
+    }
+    if (!getMetaFetch() || !API.fetchMetadata) return;
+
+    var modal = document.getElementById("create-modal");
+    var input = document.getElementById("c-url");
+    var wrap = document.getElementById("c-url-field");
+    if (!modal || modal.hidden || !input || (wrap && wrap.hidden)) return;
+
+    var raw = input.value.trim();
+    if (!raw) {
+      cancelCreateMetadataFetch();
+      return;
+    }
+    if (raw === createMetaUrl) return;
+
+    createMetaTimer = setTimeout(function () {
+      console.log("Timeout fired");
+      createMetaTimer = null;
+      var current = input.value.trim();
+      if (current !== raw) return;
+      if (!isScrapeableURL(current)) return;
+      if (current === createMetaUrl) return;
+      fetchMetadataForCreate(current, { silent: true });
+    }, 500);
+  }
+
+  function urlProblem(raw) {
+    var s = (raw || "").trim();
+    if (!s) return "URL is required.";
+    if (s.length > 2048) return "URL is too long.";
+
+    var u;
+    try { u = new URL(s); } catch (e) {
+      return "URL must be absolute, e.g. https://example.com/page.";
+    }
+
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return "URL must start with http:// or https://.";
+    }
+    if (u.username || u.password) {
+      return "URL must not include a username or password.";
+    }
+    if (u.port && u.port !== "80" && u.port !== "443") {
+      return "URL port must be 80 or 443.";
+    }
+
+    var h = u.hostname.toLowerCase();
+    if (!h || h === "localhost") {
+      return "URL must use a public hostname.";
+    }
+    if (isPrivateIPv4(h) || isPrivateIPv6(h)) {
+      return "URL must not point to a private or local address.";
+    }
+
+    if (!isIPv4(h) && h.charAt(0) !== "[") {
+      if (h.indexOf(".") === -1) return "URL host must include a domain, e.g. example.com.";
+      if (h.charAt(0) === "." || h.charAt(h.length - 1) === ".") return "URL host is malformed.";
+      var labels = h.split(".");
+      if (labels.some(function (l) { return !l; })) return "URL host is malformed.";
+      if (labels[labels.length - 1].length < 2) return "URL host is malformed.";
+      if (/\.(local|internal|lan|home|localhost)$/.test(h)) {
+        return "URL must use a public hostname.";
+      }
+    }
+    return "";
+  }
+
+  function isScrapeableURL(raw) {
+    return urlProblem(raw) === "";
+  }
+
+  function isIPv4(host) {
+    var parts = host.split(".");
+    if (parts.length !== 4) return false;
+    return parts.every(function (p) {
+      return /^\d{1,3}$/.test(p) && Number(p) <= 255;
+    });
+  }
+
+  function isPrivateIPv4(host) {
+    if (!isIPv4(host)) return false;
+    var p = host.split(".").map(Number);
+    return p[0] === 0 || p[0] === 10 || p[0] === 127 ||
+      (p[0] === 100 && p[1] >= 64 && p[1] <= 127) ||
+      (p[0] === 169 && p[1] === 254) ||
+      (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] === 192 && p[1] === 168);
+  }
+
+  function isPrivateIPv6(host) {
+    if (host.charAt(0) !== "[") return false;
+    var s = host.slice(1, -1).toLowerCase();
+    if (s === "::" || s === "::1") return true;
+    if (/^f[cd]/.test(s) || /^fe[89ab]/.test(s)) return true;
+
+    // IPv4-mapped addresses are canonicalized to [::ffff:7f00:1].
+    var m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
+    if (m) {
+      var hi = parseInt(m[1], 16);
+      var lo = parseInt(m[2], 16);
+      return isPrivateIPv4([hi >> 8, hi & 255, lo >> 8, lo & 255].join("."));
+    }
+    return false;
+  }
+  function scheduleCreateMetadataFetch() {
+    if (createMetaTimer) {
+      clearTimeout(createMetaTimer);
+      createMetaTimer = null;
+    }
+    if (!getMetaFetch() || !API.fetchMetadata) return;
+
+    var modal = document.getElementById("create-modal");
+    var input = document.getElementById("c-url");
+    var wrap = document.getElementById("c-url-field");
+    if (!modal || modal.hidden || !input || (wrap && wrap.hidden)) return;
+
+    var raw = input.value.trim();
+    if (!raw) {
+      cancelCreateMetadataFetch();
+      return;
+    }
+    if (raw === createMetaUrl) return;
+
+    createMetaTimer = setTimeout(function () {
+      console.log("Timeout fired");
+      createMetaTimer = null;
+      var current = input.value.trim();
+      if (current !== raw) return;
+      if (!isScrapeableURL(current)) return;
+      if (current === createMetaUrl) return;
+      fetchMetadataForCreate(current, { silent: true });
+    }, 500);
+  }
+
+  // mediaTypeSelect rebuilds a <select> from MEDIA_TYPES (the same categories as
+  // the filter chips) and sets its value. An item whose stored media_type is not
+  // in the list keeps its value via a temporary option, so editing never
+  // rewrites the stored type.
+  function addMediaOption(sel, value, text) {
+    var opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = text;
+    sel.appendChild(opt);
+  }
+  function mediaTypeSelect(id, value) {
+    var sel = document.getElementById(id);
+    if (!sel) return;
+    sel.innerHTML = "";
+    mediaTypes.forEach(function (v) { addMediaOption(sel, v, v); });
+    if (mediaTypes.indexOf(value) === -1) {
+      addMediaOption(sel, value, "other (" + value + ")");
+    }
+    sel.value = value;
+  }
+  // loadMediaTypes enriches mediaTypes with any media type present in the
+  // database (from /api/v1/stats by_type) that is not in the canonical base
+  // list, then refreshes both selects. It never errors the page: on failure it
+  // simply keeps the base list.
+  function loadMediaTypes() {
+    if (typeof API.stats !== "function") return;
+    API.stats().then(function (res) {
+      if (!res.ok || !res.data || !Array.isArray(res.data.by_type)) return;
+      res.data.by_type.forEach(function (b) {
+        var v = b && b.value;
+        if (typeof v === "string" && v && mediaTypes.indexOf(v) === -1) {
+          mediaTypes.push(v);
+        }
+      });
+      refreshMediaTypeSelects();
+    }).catch(function () { /* keep the base list */ });
+  }
+  // refreshMediaTypeSelects rebuilds the create and edit selects from mediaTypes
+  // while preserving their current selection (including any legacy temp option).
+  function refreshFilterTypeSelect() {
+    var sel = document.getElementById("f-type");
+    if (!sel) return;
+    var current = sel.value;
+    sel.innerHTML = '<option value="">All media types</option>';
+    mediaTypes.forEach(function (v) { addMediaOption(sel, v, v); });
+    sel.value = current;
+  }
+
+  function refreshMediaTypeSelects() {
+    var c = document.getElementById("c-media-type");
+    var e = document.getElementById("e-media-type");
+    var cv = c ? c.value : "other";
+    var ev = e ? e.value : "other";
+    mediaTypeSelect("c-media-type", cv === "" ? "other" : cv);
+    mediaTypeSelect("e-media-type", ev === "" ? "other" : ev);
+    refreshFilterTypeSelect();
+    syncCreateURL();
+    syncEditURL();
+  }
+  // validateCreate checks the required fields before posting. The form carries
+  // novalidate so the submit event always fires and we can show a toast rather
+  // than the browser's native validation bubble.
+  function validateCreate() {
+    var title = val("c-title").trim();
+    var url = val("c-url").trim();
+    var typeSel = document.getElementById("c-media-type");
+    var needs = needsURL(typeSel ? typeSel.value : "other");
+    var missing = [];
+    if (!title) missing.push("Title");
+    if (needs && !url) missing.push("URL");
+    if (missing.length) {
+      toast(missing.join(" and ") + " " + (missing.length === 1 ? "is" : "are") + " required.", "error");
+      var first = document.getElementById(!title ? "c-title" : "c-url");
+      if (first && first.focus) first.focus();
+      return false;
+    }
+    var urlEl = document.getElementById("c-url");
+    if (needs && urlEl) {
+      var problem = urlProblem(urlEl.value);
+      if (problem) {
+        toast(problem, "error");
+        urlEl.focus();
+        return false;
+      }
+    }
+    var statusEl = document.getElementById("c-status");
+    var ratingEl = document.getElementById("c-rating");
+    if (statusEl && statusEl.value === "done" && ratingEl && ratingEl.checkValidity && !ratingEl.checkValidity()) {
+      toast("Rating must be between 1 and 5.", "error");
+      ratingEl.focus();
+      return false;
+    }
+    return true;
+  }
+  // syncCreateRating shows the rating input only for items marked done, and
+  // clears any stale value when switching away so it cannot be submitted.
+  function syncCreateRating() {
+    var wrap = document.getElementById("c-rating-field");
+    var statusEl = document.getElementById("c-status");
+    if (!wrap || !statusEl) return;
+    var show = statusEl.value === "done";
+    wrap.hidden = !show;
+    if (!show) setVal("c-rating", "");
+  }
+  function needsURL(mediaType) {
+    return NO_URL_TYPES.indexOf(mediaType) === -1;
+  }
+  // syncCreateURL hides the link input for types that don't need one and clears
+  // any stale value so it cannot be submitted with the item.
+  function syncCreateURL() {
+    var wrap = document.getElementById("c-url-field");
+    var input = document.getElementById("c-url");
+    var typeSel = document.getElementById("c-media-type");
+    var fetchBtn = document.getElementById("c-fetch-meta");
+    if (!wrap || !input || !typeSel) return;
+    var show = needsURL(typeSel.value);
+    wrap.hidden = !show;
+    input.required = show;
+    if (fetchBtn) fetchBtn.hidden = !show || !getMetaFetch();
+    if (!show) {
+      input.value = "";
+      cancelCreateMetadataFetch();
+    }
+  }
+  // syncEditURL mirrors syncCreateURL for the edit modal. Disabled inputs are
+  // skipped by native form validation, so switching a book to no-link mode
+  // cannot block saving with a stale required empty URL field.
+  function syncEditURL() {
+    var wrap = document.getElementById("e-url-field");
+    var input = document.getElementById("e-url");
+    var typeSel = document.getElementById("e-media-type");
+    if (!wrap || !input || !typeSel) return;
+    var show = needsURL(typeSel.value);
+    wrap.hidden = !show;
+    input.required = show;
+    input.disabled = !show;
+    if (!show) input.value = "";
   }
 
   // ---- init ----
   function bindEvents() {
     var f = document.getElementById("filter-form");
     if (f) {
-      ["f-q", "f-min-rating", "f-max-rating", "f-sort", "f-order"].forEach(function (id) {
+      ["f-status", "f-type", "f-min-rating", "f-max-rating", "f-sort"].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.addEventListener("change", applyFilters);
       });
-      // Type / status filters are multi-select chips: clicking a chip toggles it.
-      document.querySelectorAll(".chip-group .chip").forEach(function (chip) {
-        chip.addEventListener("click", function () {
-          var pressed = chip.getAttribute("aria-pressed") === "true";
-          chip.setAttribute("aria-pressed", pressed ? "false" : "true");
-          applyFilters();
+      
+      var qInput = document.getElementById("f-q");
+      if (qInput) {
+        qInput.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") {
+            createOnEmptyPending = true;
+            createOnEmptyQuery = qInput.value.trim();
+          }
         });
+        qInput.addEventListener("input", function() {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(applyFilters, 250);
+        });
+        qInput.addEventListener("search", applyFilters);
+      }
+      
+      f.addEventListener("submit", function (e) {
+        e.preventDefault();
+        createOnEmptyPending = true;
+        createOnEmptyQuery = val("f-q").trim();
+        applyFilters();
       });
+      
+      var toggle = document.getElementById("f-toggle");
+      if (toggle) toggle.addEventListener("click", toggleFilters);
+      
+      var clear = document.getElementById("f-clear");
+      if (clear) clear.addEventListener("click", clearFilters);
     }
-    document.getElementById("f-apply") && document
-      .getElementById("f-apply").addEventListener("click", applyFilters);
     document.getElementById("new-item") && document
-      .getElementById("new-item").addEventListener("click", openCreate);
+      .getElementById("new-item").addEventListener("click", function () { openCreate(); });
+    document.getElementById("c-url") && document
+      .getElementById("c-url").addEventListener("input", scheduleCreateMetadataFetch);
+    document.getElementById("c-title") && document
+      .getElementById("c-title").addEventListener("input", function () {
+      createTitleTouched = true;
+    });
+    document.getElementById("c-description") && document
+      .getElementById("c-description").addEventListener("input", function () {
+      createDescriptionTouched = true;
+    });
     document.getElementById("new-tag") && document
       .getElementById("new-tag").addEventListener("click", function () { openTagModal(""); });
     document.getElementById("load-more") && document
       .getElementById("load-more").addEventListener("click", loadMore);
     document.getElementById("create-form") && document
       .getElementById("create-form").addEventListener("submit", function (e) { e.preventDefault(); saveCreate(); });
+    document.getElementById("c-status") && document
+      .getElementById("c-status").addEventListener("change", syncCreateRating);
+    document.getElementById("c-media-type") && document
+      .getElementById("c-media-type").addEventListener("change", syncCreateURL);
+    document.getElementById("c-fetch-meta") && document
+      .getElementById("c-fetch-meta").addEventListener("click", function () {
+      var input = document.getElementById("c-url");
+      var url = input ? input.value.trim() : "";
+      if (!url) { toast("Enter a URL first.", "error"); return; }
+      fetchMetadataForCreate(url, { silent: false });
+    });
     document.getElementById("edit-form") && document
       .getElementById("edit-form").addEventListener("submit", function (e) { e.preventDefault(); saveEdit(); });
+    document.getElementById("e-media-type") && document
+      .getElementById("e-media-type").addEventListener("change", syncEditURL);
     document.getElementById("delete-confirm") && document
       .getElementById("delete-confirm").addEventListener("click", confirmDelete);
     document.getElementById("items") && document
       .getElementById("items").addEventListener("click", function (e) {
-        var btn = e.target.closest ? e.target.closest("[data-action]") : null;
-        if (!btn) return;
-        var action = btn.getAttribute("data-action");
-        var id = btn.getAttribute("data-id");
-        if (action === "edit") { openEdit(JSON.parse(btn.getAttribute("data-json"))); }
-        else if (action === "delete") { openDelete(id); }
-        else if (action === "fetch") { fetchMetadataForItem(JSON.parse(btn.getAttribute("data-json"))); }
-      });
+      var btn = e.target.closest ? e.target.closest("[data-action]") : null;
+      if (!btn) return;
+      var action = btn.getAttribute("data-action");
+      var id = btn.getAttribute("data-id");
+      if (action === "edit") { openEdit(JSON.parse(btn.getAttribute("data-json"))); }
+      else if (action === "delete") { openDelete(id); }
+      else if (action === "fetch") { fetchMetadataForItem(JSON.parse(btn.getAttribute("data-json"))); }
+    });
     document.getElementById("tag-form") && document
       .getElementById("tag-form").addEventListener("submit", function (e) { e.preventDefault(); saveTag(); });
     document.getElementById("tags-body") && document
       .getElementById("tags-body").addEventListener("click", function (e) {
-        var btn = e.target.closest ? e.target.closest("[data-action]") : null;
-        if (!btn) return;
-        var action = btn.getAttribute("data-action");
-        var id = btn.getAttribute("data-id");
-        if (action === "rename") { openTagModal(id); }
-        else if (action === "delete") { deleteTagRow(id); }
-      });
+      var btn = e.target.closest ? e.target.closest("[data-action]") : null;
+      if (!btn) return;
+      var action = btn.getAttribute("data-action");
+      var id = btn.getAttribute("data-id");
+      if (action === "rename") { openTagModal(id); }
+      else if (action === "delete") { deleteTagRow(id); }
+    });
     document.getElementById("stats-view") && document
       .getElementById("stats-view").addEventListener("click", function (e) {
-        var btn = e.target.closest ? e.target.closest("[data-action]") : null;
-        if (btn && btn.getAttribute("data-action") === "refresh") { renderStats(); }
-      });
+      var btn = e.target.closest ? e.target.closest("[data-action]") : null;
+      if (btn && btn.getAttribute("data-action") === "refresh") { renderStats(); }
+    });
     document.getElementById("session-form") && document
       .getElementById("session-form").addEventListener("submit", function (e) { e.preventDefault(); signIn(); });
     document.addEventListener("click", function (e) {
@@ -142,20 +502,28 @@
       }
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") { document.querySelectorAll(".modal-overlay:not([hidden])").forEach(hide); }
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-overlay:not([hidden])").forEach(hide);
+        if (!document.querySelector(".modal-overlay:not([hidden])") && !document.getElementById("filter-advanced").hidden) {
+          setFiltersOpen(false);
+          document.getElementById("f-toggle").focus();
+        }
+      }
     });
     window.addEventListener("popstate", route);
   }
 
   function hide(id) {
+    if (id === "create-modal") {
+      cancelCreateMetadataFetch();
+      createOnEmptyPending = false;
+      createOnEmptyQuery = "";
+    }
     var el = document.getElementById(id);
     if (el) el.hidden = true;
   }
 
   // ---- routing ----
-  // stripBase removes the UI base path (e.g. "/app") so routing works under
-  // subpath deployment; navigate pushes a new history entry at the prefixed
-  // URL and re-runs the router.
   function stripBase(p) {
     if (!BASE) return p;
     if (p === BASE || p.indexOf(BASE + "/") === 0) {
@@ -171,9 +539,6 @@
     route();
   }
 
-  // The sign-in page is rendered entirely by the server (session.html); there is
-  // no client-side markup to build here, so this is a no-op that simply keeps the
-  // router complete.
   function renderSession() {}
 
   function route() {
@@ -200,27 +565,86 @@
   }
 
   // ---- list ----
-  function applyFilters() {
-    state.q = val("f-q").trim();
-    state.types = pressed("type");
-    state.statuses = pressed("status");
-    state.minRating = val("f-min-rating").trim();
-    state.maxRating = val("f-max-rating").trim();
-    state.sort = val("f-sort");
-    state.order = val("f-order");
-    state.cursor = "";
-    renderList();
+  var searchTimer = null;
+
+  function setFiltersOpen(open) {
+    var panel = document.getElementById("filter-advanced");
+    var toggle = document.getElementById("f-toggle");
+    if (!panel || !toggle) return;
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
-  // Filters are chip toggles (aria-pressed) and live sort/rating inputs rendered
-  // by the server; there are no <select id="f-type"/#f-status> to write back to,
-  // so this only restores the text/number/sort inputs on load.
+  function toggleFilters() {
+    var toggle = document.getElementById("f-toggle");
+    if (!toggle) return;
+    setFiltersOpen(toggle.getAttribute("aria-expanded") !== "true");
+  }
+
+  function updateFilterBadge() {
+    var count = document.getElementById("f-count");
+    var toggle = document.getElementById("f-toggle");
+    if (!count || !toggle) return;
+    var n = 0;
+    if (val("f-type")) n++;
+    if (val("f-min-rating")) n++;
+    if (val("f-max-rating")) n++;
+    if (val("f-sort") !== "created_at:desc") n++;
+    count.hidden = n === 0;
+    count.textContent = String(n);
+    toggle.classList.toggle("is-active", n > 0);
+  }
+
+  function clearFilters() {
+    setVal("f-q", "");
+    setVal("f-status", "");
+    setVal("f-type", "");
+    setVal("f-min-rating", "");
+    setVal("f-max-rating", "");
+    setVal("f-sort", "created_at:desc");
+    applyFilters();
+  }
+
+  function applyFilters() {
+    state.q = val("f-q").trim();
+
+    var status = val("f-status");
+    var type = val("f-type");
+    state.statuses = status ? [status] : [];
+    state.types = type ? [type] : [];
+
+    state.min_rating = val("f-min-rating");
+    state.max_rating = val("f-max-rating");
+    if (state.min_rating && state.max_rating &&
+        parseInt(state.min_rating, 10) > parseInt(state.max_rating, 10)) {
+      var swap = state.min_rating;
+      state.min_rating = state.max_rating;
+      state.max_rating = swap;
+      setVal("f-min-rating", state.min_rating);
+      setVal("f-max-rating", state.max_rating);
+    }
+
+    var sort = val("f-sort").split(":");
+    state.sort = sort[0] || "created_at";
+    state.order = sort[1] || "desc";
+
+    state.cursor = "";
+    renderList();
+    updateFilterBadge();
+  }
+
   function syncFilterInputs() {
     setVal("f-q", state.q);
-    setVal("f-min-rating", state.minRating);
-    setVal("f-max-rating", state.maxRating);
-    setVal("f-sort", state.sort);
-    setVal("f-order", state.order);
+    setVal("f-status", state.statuses[0] || "");
+    setVal("f-type", state.types[0] || "");
+    setVal("f-min-rating", state.min_rating);
+    setVal("f-max-rating", state.max_rating);
+    setVal("f-sort", state.sort + ":" + state.order);
+    updateFilterBadge();
+    if (state.types.length || state.min_rating || state.max_rating ||
+        state.sort !== "created_at" || state.order !== "desc") {
+      setFiltersOpen(true);
+    }
   }
 
   function renderList() {
@@ -228,12 +652,19 @@
     if (!el) return;
     API.listItems(state).then(function (res) {
       if (!res.ok) { toast("Failed to load items.", "error"); return; }
+      var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
       var html = "";
-      res.data.items.forEach(function (item) { html += renderCard(item); });
-      el.innerHTML = html || '<p class="empty">No items yet. Create your first one!</p>';
+      items.forEach(function (item) { html += renderCard(item); });
+      el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
       loadMoreCursor = res.data.cursor;
       var lm = document.getElementById("load-more");
       lm.style.display = !loadMoreCursor ? "none" : "";
+      if (createOnEmptyPending) {
+        var pendingQuery = createOnEmptyQuery;
+        createOnEmptyPending = false;
+        createOnEmptyQuery = "";
+        if (pendingQuery && items.length === 0) openCreate(pendingQuery);
+      }
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -253,14 +684,14 @@
       (tags.length ? '<div class="row tags">' + tags.map(function (t) {
         return '<span class="chip" data-tag="' + esc(t) + '" title="Filter by tag">' + esc(t) + '</span>';
       }).join("") + "</div>" : "") +
-      '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>',
+      (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : ""),
       item.description ? '<div class="description">' + esc(item.description) + "</div>" : "",
       '<div class="item-actions">' +
       '<button class="btn btn-small" data-action="edit" data-id="' + esc(item.id) +
-        '" data-json=' + JSON.stringify(item) + '>Edit</button>' +
-      '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '>Delete</button>' +
-      (META_FETCH ? '<button class="btn btn-small" data-action="fetch" data-id="' + esc(item.id) +
-        '" data-json=' + JSON.stringify(item) + '>Fetch</button>' : "") +
+        '" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
+      '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
+      (META_FETCH && item.url ? '<button class="btn btn-small" data-action="fetch" data-id="' + esc(item.id) +
+        '" data-json="' + esc(JSON.stringify(item)) + '">Fetch</button>' : "") +
       "</div>"
     ];
     return parts.filter(Boolean).join("");
@@ -295,7 +726,7 @@
     return '<div class="item-detail">' +
       '<div class="item-main">' +
       '<h1 class="item-title">' + esc(item.title) + '</h1>' +
-      '<p class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></p>' +
+      (item.url ? '<p class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></p>' : "") +
       (item.description ? '<section class="prose"><h3>Description</h3><p>' + esc(item.description) + '</p></section>' : "") +
       (item.notes ? '<section class="prose"><h3>Notes</h3><p>' + esc(item.notes) + '</p></section>' : "") +
       (Object.keys(md).length ? '<section class="prose"><h3>Metadata</h3><pre>' + esc(JSON.stringify(md, null, 2)) + '</pre></section>' : "") +
@@ -308,44 +739,141 @@
       '</div>' +
       (chip ? '<div class="tags">' + chip + '</div>' : "") +
       '<div class="item-actions">' +
-      '<button type="button" class="btn" data-action="edit" data-json=' + JSON.stringify(item) + '>Edit</button>' +
-      (META_FETCH ? '<button type="button" class="btn" data-action="fetch" data-json=' + JSON.stringify(item) + '>Fetch metadata</button>' : "") +
-      '<button type="button" class="btn danger" data-action="delete" data-id="' + esc(item.id) + '>Delete</button>' +
+      '<button type="button" class="btn" data-action="edit" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
+      (META_FETCH && item.url ? '<button type="button" class="btn" data-action="fetch" data-json="' + esc(JSON.stringify(item)) + '">Fetch metadata</button>' : "") +
+      '<button type="button" class="btn danger" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
       '</div>' +
       '</aside>' +
       '</div>';
   }
 
   function fetchMetadataForItem(item) {
-    if (!META_FETCH) return;
-    API.fetchMetadata({ url: item.url }).then(function (res) {
-      if (res.ok) { toast("Metadata updated.", "success"); renderItem(item.id); }
-      else toast(res.text || "Fetch failed.", "error");
-    }).catch(function () { toast("Fetch failed.", "error"); });
+    if (!getMetaFetch() || !item.url) return;
+    API.fetchMetadata({ url: item.url, item_id: item.id }).then(function (res) {
+      if (!res.ok) { toast(res.text || "Fetch failed.", "error"); return; }
+      toast("Metadata updated.", "success");
+      renderItem(item.id);
+      renderList();
+    }).catch(function () { toast("Network error.", "error"); });
   }
 
-  function openCreate() {
+  // fetchMetadataForCreate pre-fills the create form without saving anything
+  // so the user can review or correct the scraped title and description.
+  function fetchMetadataForCreate(url, opts) {
+    opts = opts || {};
+    var silent = !!opts.silent;
+    if (!getMetaFetch() || !API.fetchMetadata) return;
+
+    url = (url || "").trim();
+    var problem = urlProblem(url);
+    if (problem) {
+      if (!silent) toast(problem, "error");
+      return;
+    }
+
+    var seq = ++createMetaSeq;
+    createMetaUrl = url;
+
+    API.fetchMetadata({ url: url }).then(function (res) {
+      if (seq !== createMetaSeq) return;
+
+      var modal = document.getElementById("create-modal");
+      var input = document.getElementById("c-url");
+      var wrap = document.getElementById("c-url-field");
+      if (!modal || modal.hidden || !input ||
+          (wrap && wrap.hidden) || input.value.trim() !== url) {
+        return;
+      }
+
+      if (!res.ok) {
+        if (!silent) toast(res.text || "Fetch failed.", "error");
+        return;
+      }
+      applyCreateMetadata(res.data || {});
+      if (!silent) toast("Metadata fetched. Review before creating.", "success");
+    }).catch(function () {
+      if (seq === createMetaSeq && !silent) toast("Fetch failed.", "error");
+    });
+  }
+
+  function applyCreateMetadata(meta) {
+    var titleInput = document.getElementById("c-title");
+    var descInput = document.getElementById("c-description");
+
+    if (titleInput && meta.title &&
+        ((!titleInput.value.trim() && !createTitleTouched) ||
+         lastAutoValue(titleInput, createTitleAuto))) {
+      titleInput.value = meta.title;
+      createTitleAuto = meta.title;
+    }
+
+    if (descInput && meta.description &&
+        ((!descInput.value.trim() && !createDescriptionTouched) ||
+         lastAutoValue(descInput, createDescriptionAuto))) {
+      descInput.value = meta.description;
+      createDescriptionAuto = meta.description;
+    }
+
+    var typeSel = document.getElementById("c-media-type");
+    if (typeSel && typeSel.value === "other" && meta.suggested_type) {
+      var option = Array.from(typeSel.options).filter(function (o) {
+        return o.value === meta.suggested_type;
+      })[0];
+      if (option) {
+        typeSel.value = option.value;
+        syncCreateURL();
+      }
+    }
+  }
+
+  function openCreate(initialQuery) {
+    if (initialQuery && typeof initialQuery !== "string") initialQuery = "";
+    cancelCreateMetadataFetch();
+    createTitleAuto = "";
+    createDescriptionAuto = "";
+    createTitleTouched = false;
+    createDescriptionTouched = false;
+
     var el = document.getElementById("create-modal");
     if (el) el.hidden = false;
     setVal("c-title", "");
     setVal("c-url", "");
-    setVal("c-media-type", "other");
+    mediaTypeSelect("c-media-type", "other");
+    syncCreateURL();
     setVal("c-status", "planned");
     setVal("c-rating", "");
     setVal("c-tags", "");
     setVal("c-notes", "");
     setVal("c-description", "");
     setVal("c-metadata", "");
+    syncCreateRating();
     document.getElementById("c-title").focus();
+
+    var query = (initialQuery || "").trim();
+    if (query) {
+      var url = normalizeSearchURL(query);
+      if (url) {
+        setVal("c-url", url);
+        if (getMetaFetch() && API.fetchMetadata) {
+          fetchMetadataForCreate(url, { silent: true });
+        }
+      } else {
+        setVal("c-title", query);
+      }
+    }
   }
 
   function saveCreate() {
+    if (!validateCreate()) return;
+    var status = val("c-status") || "planned";
+    var rating = status === "done" ? val("c-rating").trim() : "";
+    var type = val("c-media-type").trim() || "other";
     var body = {
       title: val("c-title").trim(),
-      url: val("c-url").trim(),
-      media_type: val("c-media-type").trim() || "other",
-      status: val("c-status") || "planned",
-      rating: val("c-rating").trim() === "" ? null : parseInt(val("c-rating"), 10),
+      url: needsURL(type) ? val("c-url").trim() : "",
+      media_type: type,
+      status: status,
+      rating: rating === "" ? null : parseInt(rating, 10),
       notes: val("c-notes"),
       description: val("c-description"),
       tags: val("c-tags").split(",").map(function (t) { return t.trim().toLowerCase(); }).filter(Boolean),
@@ -364,7 +892,8 @@
     editing = item;
     setVal("e-title", item.title);
     setVal("e-url", item.url);
-    setVal("e-media-type", item.media_type);
+    mediaTypeSelect("e-media-type", item.media_type);
+    syncEditURL();
     setVal("e-status", item.status);
     setVal("e-rating", item.rating ? String(item.rating) : "");
     setVal("e-notes", item.notes);
@@ -377,6 +906,7 @@
 
   function renderTagPicker(tagIds) {
     var el = document.getElementById("e-tags");
+    if (!el) return;
     var html = "";
     tagIds.forEach(function (id) {
       var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
@@ -389,10 +919,11 @@
   function saveEdit() {
     var rating = val("e-rating").trim();
     var metaText = val("e-metadata").trim();
+    var type = val("e-media-type").trim() || "other";
     var body = {
       title: val("e-title").trim(),
-      url: val("e-url").trim(),
-      media_type: val("e-media-type").trim() || "other",
+      url: needsURL(type) ? val("e-url").trim() : "",
+      media_type: type,
       status: val("e-status") || "planned",
       rating: rating === "" ? null : parseInt(rating, 10),
       notes: val("e-notes"),
@@ -540,7 +1071,9 @@
         principal = res.data;
         renderPrincipal();
         toast("Signed in.", "success");
-        location.replace(location.pathname === "/session" ? (BASE ? BASE + "/" : "/") : location.pathname);
+        try {
+          location.replace(location.pathname === "/session" ? (BASE ? BASE + "/" : "/") : location.pathname);
+        } catch (e) { /* ignore environments without navigation */ }
       } else {
         localStorage.removeItem("medialink-token");
         toast("That token is invalid or revoked.", "error");
@@ -553,6 +1086,7 @@
     bindEvents();
     syncFilterInputs();
     route();
+    loadMediaTypes();
     var t = window.MediaLinkToken();
     if (t) {
       API.me().then(function (res) {

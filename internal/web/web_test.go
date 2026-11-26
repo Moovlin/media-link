@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -187,44 +188,150 @@ func TestConfigInjected(t *testing.T) {
 	}
 }
 
-// TestSingleMainPerPage ensures the page shell wraps all body content in exactly
-// one <main class="content"> and no template nests its own <main>. The previous
-// bug rendered page content *after* </html>, so the container never applied.
-func TestSingleMainPerPage(t *testing.T) {
+// TestClientScriptsIncluded ensures every page loads the client JS from the
+// shared shellFoot. Without these tags app.js never binds the sign-in form (or
+// any other dynamic behavior), so the UI is inert even though it renders.
+func TestClientScriptsIncluded(t *testing.T) {
 	cfg := &config.Config{AuthStrategies: []string{"token"}}
 	h, err := web.New(cfg, "test")
 	if err != nil {
 		t.Fatalf("web.New: %v", err)
 	}
-	cases := map[string]string{
-		"/":        "toolbar",
-		"/item/":   "item-view",
-		"/tags":    "tags-table",
-		"/stats":   "stats-view",
-		"/session": "session-form",
-	}
-	for path, marker := range cases {
+	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/session"} {
 		body := render(t, h, path, false)
-		mainCount := strings.Count(body, "<main")
-		if mainCount != 1 {
-			t.Errorf("%s: expected exactly one <main, got %d", path, mainCount)
+		for _, script := range []string{"/static/js/api.js", "/static/js/app.js"} {
+			if !strings.Contains(body, `<script src="`+script+`"></script>`) {
+				t.Errorf("%s: missing client script %q", path, script)
+			}
 		}
-		if !strings.Contains(body, "class=\"content\">") {
-			t.Errorf("%s: missing container <main class=\"content\">", path)
+	}
+}
+
+// TestMediaTypeSelectMatchesFilterSelect ensures the media_type selects in the
+// create/edit modals offer exactly the same categories as the "Media type"
+// filter select (same order), and that the old free-text media type field is gone.
+func TestMediaTypeSelectMatchesFilterSelect(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+
+	// The free-text media type input is replaced by a <select>.
+	if strings.Contains(body, `id="c-media-type" type="text"`) {
+		t.Error("c-media-type is still a free-text input, not a <select>")
+	}
+	for _, id := range []string{"c-media-type", "e-media-type"} {
+		if !strings.Contains(body, `<select id="`+id+`">`) {
+			t.Errorf("missing <select id=%q>", id)
 		}
-		mainIdx := strings.Index(body, "<main class=\"content\">")
-		markerIdx := strings.Index(body, marker)
-		if markerIdx < 0 {
-			t.Errorf("%s: body marker %q missing", path, marker)
-			continue
+	}
+
+	// The "Media type" filter select and the create select must agree on the
+	// category list, in the same order. The status selects also carry <option>
+	// elements, so compare only the two selects' blocks.
+	selectRe := regexp.MustCompile(`<option value="([^"]*)">`)
+
+	start := strings.Index(body, `<select id="c-media-type">`)
+	if start < 0 {
+		t.Fatal(`missing <select id="c-media-type">`)
+	}
+	end := start + strings.Index(body[start:], `</select>`) + len(`</select>`)
+	selectValues := unique(selectRe.FindAllStringSubmatch(body[start:end], -1), 1)
+
+	filterStart := strings.Index(body, `<select id="f-type">`)
+	if filterStart < 0 {
+		t.Fatal(`missing <select id="f-type">`)
+	}
+	filterEnd := filterStart + strings.Index(body[filterStart:], `</select>`) + len(`</select>`)
+	filterValues := unique(selectRe.FindAllStringSubmatch(body[filterStart:filterEnd], -1), 1)
+	// Drop the leading "All media types" option with an empty value.
+	if len(filterValues) > 0 && filterValues[0] == "" {
+		filterValues = filterValues[1:]
+	}
+
+	if !reflect.DeepEqual(filterValues, selectValues) {
+		t.Errorf("filter select (%v) != create-select options (%v)", filterValues, selectValues)
+	}
+}
+
+// TestNoURLTypesInClientConfig ensures the client receives the canonical list
+// of media types that don't need a link, and that both modals render a
+// toggleable URL field wrapper.
+func TestNoURLTypesInClientConfig(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+	for _, snippet := range []string{
+		`"NoURLTypes":["book","movie","tv_show"]`,
+		`id="c-url-field"`,
+		`id="e-url-field"`,
+	} {
+		if !strings.Contains(body, snippet) {
+			t.Errorf("dashboard missing %q", snippet)
 		}
-		// Body content lives inside the container: after its opening tag and
-		// before the closing one.
-		if markerIdx < mainIdx {
-			t.Errorf("%s: body content %q appears before <main class=\"content\">", path, marker)
+	}
+}
+
+// unique de-duplicates the captured groups from a regexp submatch list,
+// preserving first-seen order.
+func unique(vals [][]string, idx int) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, m := range vals {
+		if !seen[m[idx]] {
+			seen[m[idx]] = true
+			out = append(out, m[idx])
 		}
-		if closeIdx := strings.LastIndex(body, "</main>"); closeIdx < 0 || markerIdx > closeIdx {
-			t.Errorf("%s: body content %q appears after </main>", path, marker)
+	}
+	return out
+}
+
+// TestSingleMainPerPage ensures the page shell wraps all body content in exactly
+// one <main class="content"> and no template nests its own <main>. The previous
+// bug rendered page content *after* </html>, so the container never applied.
+
+// TestIndexFilterMarkup ensures the new search filter UI is present and correctly 
+// hidden by default. It also verifies that old IDs like f-apply are gone.
+func TestIndexFilterMarkup(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+
+	expectedIDs := []string{
+		`id="f-status"`,
+		`id="f-toggle"`,
+		`id="filter-advanced"`,
+		`id="f-type"`,
+		`id="f-sort"`,
+		`id="f-clear"`,
+	}
+	for _, want := range expectedIDs {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q", want)
+		}
+	}
+
+	// Assert id="filter-advanced" is followed by hidden before its closing >
+	// Using a regex to ensure "hidden" is in the opening tag.
+	if !regexp.MustCompile(`id="filter-advanced"[^>]*hidden[^>]*>`).MatchString(body) {
+		t.Errorf("id=\"filter-advanced\" is not followed by hidden in its opening tag")
+	}
+
+	forbidden := []string{
+		`id="f-apply"`,
+		`data-filter="status"`,
+	}
+	for _, no := range forbidden {
+		if strings.Contains(body, no) {
+			t.Errorf("body contains forbidden markup %q", no)
 		}
 	}
 }

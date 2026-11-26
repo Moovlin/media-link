@@ -12,7 +12,9 @@
   }
 
   function apiPath(path) {
-    return BASE_PATH + API_BASE + path;
+    // API_BASE already includes the UI base path, so don't prepend BASE_PATH
+    // again (that doubled the prefix and broke requests under a subpath).
+    return API_BASE + path;
   }
 
   async function request(path, opts) {
