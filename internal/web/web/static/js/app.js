@@ -65,6 +65,11 @@
   var createDescriptionTouched = false;
   var createOnEmptyPending = false;
   var createOnEmptyQuery = "";
+  var NEW_ITEM_DEFAULT_LABEL = "+ New item";
+  var NEW_ITEM_LABEL_MAX = 35;
+  var newItemLabelSeq = 0;
+  var newItemLabelQuery = "";
+  var metadataByURL = {};
 
   // ---- helpers ----
   function esc(s) {
@@ -140,6 +145,58 @@
     return isScrapeableURL(candidate) ? candidate : "";
   }
 
+  // truncatedCreateLabel builds the "Create …" button caption. The whole
+  // caption (prefix included) stays within NEW_ITEM_LABEL_MAX characters.
+  function truncatedCreateLabel(text) {
+    text = (text || "").trim().replace(/\s+/g, " ");
+    var prefix = "Create ";
+    var room = NEW_ITEM_LABEL_MAX - prefix.length;
+    if (text.length <= room) return prefix + text;
+    return prefix + text.slice(0, Math.max(0, room - 1)) + "\u2026";
+  }
+
+  // getMetadata shares one request per URL between the button label and the
+  // create form, so a search that opens the modal does not fetch twice.
+  // `force` bypasses the cache for the explicit "Fetch" button.
+  function getMetadata(url, force) {
+    if (!getMetaFetch() || !API.fetchMetadata) return Promise.resolve(null);
+    if (force) delete metadataByURL[url];
+    if (!metadataByURL[url]) {
+      metadataByURL[url] = API.fetchMetadata({ url: url }).then(function (res) {
+        return (res && res.ok) ? (res.data || {}) : null;
+      }).catch(function () {
+        delete metadataByURL[url];
+        return null;
+      });
+    }
+    return metadataByURL[url];
+  }
+
+  // setNewItemLabel turns the button into "Create <query>" when a search has
+  // no results, and back into "+ New item" otherwise. URL-like queries use
+  // the fetched page title; stale responses are discarded via a sequence.
+  function setNewItemLabel(query) {
+    var btn = document.getElementById("new-item");
+    if (!btn) return;
+
+    var seq = ++newItemLabelSeq;
+    newItemLabelQuery = (query || "").trim();
+    var label = newItemLabelQuery ? truncatedCreateLabel(newItemLabelQuery) : NEW_ITEM_DEFAULT_LABEL;
+    btn.textContent = label;
+    btn.setAttribute("aria-label", label);
+    if (!newItemLabelQuery) return;
+
+    var url = normalizeSearchURL(newItemLabelQuery);
+    if (!url) return;
+    getMetadata(url).then(function (meta) {
+      if (seq !== newItemLabelSeq) return;
+      var title = meta && (meta.title || meta.site_name);
+      if (!title) return;
+      var fetchedLabel = truncatedCreateLabel(title);
+      btn.textContent = fetchedLabel;
+      btn.setAttribute("aria-label", fetchedLabel);
+    }).catch(function () { /* keep the query-based label */ });
+  }
 
   function scheduleCreateMetadataFetch() {
     if (createMetaTimer) {
@@ -356,6 +413,16 @@
     });
     bar.innerHTML = html;
     if (legend) legend.innerHTML = legendHtml;
+    syncTypeBarActive();
+  }
+
+  // Mark the segment/legend entry that matches the active media-type filter.
+  function syncTypeBarActive() {
+    var active = val("f-type");
+    document.querySelectorAll("#type-bar .type-bar-seg, #type-bar-legend .type-bar-legend-item")
+      .forEach(function (btn) {
+        btn.setAttribute("aria-pressed", String(btn.getAttribute("data-type") === active));
+      });
   }
 
   window.renderTypeBar = renderTypeBar;
@@ -501,8 +568,11 @@
       var clear = document.getElementById("f-clear");
       if (clear) clear.addEventListener("click", clearFilters);
     }
-    document.getElementById("new-item") && document
-      .getElementById("new-item").addEventListener("click", function () { openCreate(); });
+    var newItemBtn = document.getElementById("new-item");
+    if (newItemBtn) newItemBtn.addEventListener("click", function () {
+      // When the caption reflects a search, clicking creates from that query.
+      openCreate(newItemLabelQuery);
+    });
     document.getElementById("c-url") && document
       .getElementById("c-url").addEventListener("input", scheduleCreateMetadataFetch);
     document.getElementById("c-title") && document
@@ -528,7 +598,7 @@
       var input = document.getElementById("c-url");
       var url = input ? input.value.trim() : "";
       if (!url) { toast("Enter a URL first.", "error"); return; }
-      fetchMetadataForCreate(url, { silent: false });
+      fetchMetadataForCreate(url, { silent: false, force: true });
     });
     document.getElementById("edit-form") && document
       .getElementById("edit-form").addEventListener("submit", function (e) { e.preventDefault(); saveEdit(); });
@@ -604,7 +674,9 @@
         var opt = document.createElement("option");
         opt.value = type; opt.textContent = type; sel.appendChild(opt);
       }
-      sel.value = type;
+      // Clicking the already-active type clears the filter instead of
+      // re-applying it, so the bar acts as a two-way toggle.
+      sel.value = sel.value === type ? "" : type;
       applyFilters();
     });
   }
@@ -729,6 +801,7 @@
     state.cursor = "";
     renderList();
     updateFilterBadge();
+    syncTypeBarActive();
   }
 
   function syncFilterInputs() {
@@ -739,6 +812,7 @@
     setVal("f-max-rating", state.max_rating);
     setVal("f-sort", state.sort + ":" + state.order);
     updateFilterBadge();
+    syncTypeBarActive();
     if (state.types.length || state.min_rating || state.max_rating ||
         state.sort !== "created_at" || state.order !== "desc") {
       setFiltersOpen(true);
@@ -758,6 +832,8 @@
         html += renderCard(item);
       });
       el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
+      initThumbnails();
+      setNewItemLabel(items.length === 0 ? state.q : "");
       loadMoreCursor = res.data.cursor;
       var lm = document.getElementById("load-more");
       lm.style.display = !loadMoreCursor ? "none" : "";
@@ -771,12 +847,14 @@
   }
 
   function renderCard(item) {
-    var tags = (item.tag_ids || []).map(function (id) {
-      var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
-      return name ? name.name : id;
-    });
+    // The API returns tags as names; tag_ids are only for the editor. Using
+    // tag_ids here would render raw UUIDs when the tags list isn't loaded.
+    var tags = item.tags || [];
+    // Only items with a thumbnail get a media slot (and its loading shimmer).
+    var media = item.thumbnail_url
+      ? '<div class="card-media"><div class="skeleton"></div><img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy"></div>'
+      : "";
     var parts = [
-      item.thumbnail_url ? '<img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="">': "",
       '<h3><a href="' + BASE + '/item/' + esc(item.id) + '">' + esc(item.title) + '</a></h3>',
       '<div class="meta"><div class="row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
@@ -796,7 +874,8 @@
         '" data-json="' + esc(JSON.stringify(item)) + '">Fetch</button>' : "") +
       "</div>"
     ];
-    return parts.filter(Boolean).join("");
+    return '<div class="item-card">' + media +
+      '<div class="card-body">' + parts.filter(Boolean).join("") + "</div></div>";
   }
 
   function wireCardActions() { /* delegation handles clicks on #items */ }
@@ -820,10 +899,7 @@
   }
 
   function renderDetail(item) {
-    var tags = (item.tag_ids || []).map(function (id) {
-      var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
-      return name ? name.name : id;
-    });
+    var tags = item.tags || [];
     var md = item.metadata || {};
     var chip = tags.map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join("");
     return '<div class="item-detail">' +
@@ -877,7 +953,7 @@
     var seq = ++createMetaSeq;
     createMetaUrl = url;
 
-    API.fetchMetadata({ url: url }).then(function (res) {
+    getMetadata(url, !!opts.force).then(function (meta) {
       if (seq !== createMetaSeq) return;
 
       var modal = document.getElementById("create-modal");
@@ -888,11 +964,11 @@
         return;
       }
 
-      if (!res.ok) {
-        if (!silent) toast(res.text || "Fetch failed.", "error");
+      if (!meta) {
+        if (!silent) toast("Fetch failed.", "error");
         return;
       }
-      applyCreateMetadata(res.data || {});
+      applyCreateMetadata(meta);
       if (!silent) toast("Metadata fetched. Review before creating.", "success");
     }).catch(function () {
       if (seq === createMetaSeq && !silent) toast("Fetch failed.", "error");
@@ -1194,9 +1270,62 @@
     }).catch(function () { toast("Network error.", "error"); });
   }
 
+  // ---- drawer (mobile nav) ----
+  function setupDrawer() {
+    var toggle = document.getElementById("menu-toggle");
+    var drawer = document.getElementById("drawer");
+    var backdrop = document.getElementById("drawer-backdrop");
+    if (!toggle || !drawer || !backdrop) return;
+
+    function setOpen(open) {
+      drawer.classList.toggle("open", open);
+      backdrop.classList.toggle("open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    }
+
+    toggle.addEventListener("click", function () {
+      setOpen(!drawer.classList.contains("open"));
+    });
+    backdrop.addEventListener("click", function () { setOpen(false); });
+    drawer.addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a")) setOpen(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && drawer.classList.contains("open")) {
+        setOpen(false);
+        toggle.focus();
+      }
+    });
+  }
+
+  // ---- thumbnails: fade in on load, keep the skeleton on error ----
+  function initThumbnails() {
+    document.querySelectorAll(".thumbnail").forEach(function (img) {
+      img.addEventListener("load", function () {
+        var media = img.closest(".card-media");
+        if (media) {
+          var sk = media.querySelector(".skeleton");
+          if (sk) sk.style.display = "none";
+        }
+        img.classList.add("loaded");
+      }, { once: true });
+      img.addEventListener("error", function () {
+        img.classList.add("error");
+        img.style.display = "none";
+      }, { once: true });
+    });
+  }
+
   // ---- boot ----
+  var booted = false;
   function init() {
+    // Guard against a second DOMContentLoaded dispatch (e.g. jsdom tests or
+    // a script re-eval) duplicating delegated listeners and double-toggling.
+    if (booted) return;
+    booted = true;
     bindEvents();
+    setupDrawer();
     syncFilterInputs();
     route();
     loadMediaTypes();

@@ -124,6 +124,36 @@ test("clicking a segment sets #f-type and triggers list call", async function ()
   assert.ok(w.__listCalls > before, "listItems called");
 });
 
+test("clicking the active segment clears the filter", async function () {
+  const w = boot(STATS);
+  await flush(); await flush();
+  const seg = w.document.querySelector('#type-bar .type-bar-seg[data-type="movie"]');
+  click(seg);
+  await flush(); await flush();
+  assert.strictEqual(w.document.getElementById("f-type").value, "movie");
+  assert.strictEqual(seg.getAttribute("aria-pressed"), "true");
+
+  click(seg);
+  await flush(); await flush();
+  assert.strictEqual(w.document.getElementById("f-type").value, "");
+  assert.strictEqual(seg.getAttribute("aria-pressed"), "false");
+});
+
+test("clicking the active legend entry clears the filter", async function () {
+  const w = boot(STATS);
+  await flush(); await flush();
+  const item = w.document.querySelector('#type-bar-legend .type-bar-legend-item[data-type="book"]');
+  click(item);
+  await flush(); await flush();
+  assert.strictEqual(w.document.getElementById("f-type").value, "book");
+  assert.strictEqual(item.getAttribute("aria-pressed"), "true");
+
+  click(item);
+  await flush(); await flush();
+  assert.strictEqual(w.document.getElementById("f-type").value, "");
+  assert.strictEqual(item.getAttribute("aria-pressed"), "false");
+});
+
 (async function () {
   console.log("type-bar behavioral tests:");
   for (const [name, fn] of tests) {

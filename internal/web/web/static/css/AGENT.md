@@ -1,12 +1,14 @@
 # static/css
 
-Contains `app.css`, the single stylesheet for the Media Link UI (1173 lines).
+Contains `app.css`, the single stylesheet for the Media Link UI.
 
-It is a dark, content-derived design system documented in `../../README.md`:
-one indigo accent (`--primary`), four status colors and a disciplined token
+It is a warm-charcoal, mobile-first design system documented in `../../README.md`:
+one amber accent (`--primary`), four status colors and a disciplined token
 palette (6 neutral + 1 accent + 8 semantic). Everything is a `:root` custom
-property; components cover topbar, search bar, filter panel and disclosure toggle, cards, badges, chips, modals, stats
-grids, toasts, skeletons, the tags table, and the media-type composition bar.
+property; components cover the app shell and hamburger drawer, search bar,
+filter panel and disclosure toggle, one-per-row cards with loading skeletons,
+the media-type composition bar and legend, badges, chips, modals, stats grids,
+toasts, and the tags table.
 
 Accessibility conventions: `::selection` on-palette, `:focus-visible` rings, a
 `prefers-reduced-motion` block, and compositor-only motion (transform/opacity/

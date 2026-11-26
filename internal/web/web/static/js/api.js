@@ -57,12 +57,15 @@
         if (v === undefined || v === null || v === "") {
           return;
         }
-        if (k === "type" || k === "tag" || k === "status") {
-          if (Array.isArray(v) && v.length) {
-            q.set(k, v.join(","));
-          }
+        var param = k;
+        if (k === "types") param = "type";
+        else if (k === "statuses") param = "status";
+        else if (k === "tags") param = "tag";
+
+        if (Array.isArray(v)) {
+          if (v.length) q.set(param, v.join(","));
         } else {
-          q.set(k, v);
+          q.set(param, v);
         }
       });
       return request("/items?" + q.toString());
