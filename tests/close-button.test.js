@@ -15,6 +15,7 @@ const APP_JS = fs.readFileSync(path.join(__dirname, "..", "internal", "web", "we
 const STUBS = [
   "window.MediaLinkAPI = { listItems: function () { return Promise.resolve({ ok: true, data: { items: [], cursor: '' } }); } };",
   "window.MediaLinkToken = function () { return ''; };",
+  "window.toast = function() {};"
 ];
 
 // Minimal markup: an items region (route() renders into it) and a New-item
