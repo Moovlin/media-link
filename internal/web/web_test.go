@@ -336,6 +336,23 @@ func TestIndexFilterMarkup(t *testing.T) {
 	}
 }
 
+// TestIndexTypeBarMarkup ensures the media-type composition bar containers are
+// rendered on the Items page.
+func TestIndexTypeBarMarkup(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+
+	for _, want := range []string{`id="type-bar"`, `id="type-bar-legend"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q", want)
+		}
+	}
+}
+
 // TestModalsAreAccessible ensures every modal carries role="dialog" and
 // aria-modal="true" so assistive technology can announce it as a dialog.
 func TestModalsAreAccessible(t *testing.T) {

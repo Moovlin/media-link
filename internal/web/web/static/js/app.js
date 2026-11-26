@@ -10,6 +10,29 @@
   var STATUS_OPTIONS = ["planned", "in_progress", "done", "archived"];
   var MEDIA_TYPES = ["book", "movie", "tv_show", "youtube_video", "article", "podcast", "audio", "website", "other"];
   var mediaTypes = MEDIA_TYPES.slice();
+
+  var MEDIA_TYPE_COLORS = {
+    book:          "#a78bfa",
+    movie:         "#f472b6",
+    tv_show:       "#fb7185",
+    youtube_video: "#f87171",
+    article:       "#38bdf8",
+    podcast:       "#34d399",
+    audio:         "#fbbf24",
+    website:       "#60a5fa",
+    other:         "#94a3b8"
+  };
+
+  function colorForMediaType(type) {
+    if (MEDIA_TYPE_COLORS[type]) return MEDIA_TYPE_COLORS[type];
+    var hash = 0;
+    for (var i = 0; i < (type || "").length; i++) {
+      hash = ((hash << 5) - hash) + type.charCodeAt(i);
+      hash |= 0;
+    }
+    var colors = ["#e879f9", "#fb923c", "#a855f7", "#22c55e", "#ec4899", "#06b6d4", "#84cc16", "#d946ef"];
+    return colors[Math.abs(hash) % colors.length];
+  }
   var NO_URL_TYPES = MEDIA_LINK.NoURLTypes || ["book", "movie", "tv_show"];
 
   var state = {
@@ -25,6 +48,7 @@
     tag: ""
   };
   var editing = null;
+  var statsByType = [];
   var deletingId = null;
   var tagsList = [];
   var loadMoreCursor = null;
@@ -46,7 +70,7 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  function val(id) { return document.getElementById(id).value; }
+  function val(id) { var el = document.getElementById(id); return el ? el.value : ""; }
   function multi(id) {
     return Array.from(document.querySelectorAll("#" + id + " option:checked")).map(function (o) { return o.value; });
   }
@@ -280,6 +304,9 @@
     if (typeof API.stats !== "function") return;
     API.stats().then(function (res) {
       if (!res.ok || !res.data || !Array.isArray(res.data.by_type)) return;
+      statsByType = res.data.by_type.filter(function (b) {
+        return b && typeof b.value === "string" && b.value && typeof b.count === "number";
+      });
       res.data.by_type.forEach(function (b) {
         var v = b && b.value;
         if (typeof v === "string" && v && mediaTypes.indexOf(v) === -1) {
@@ -287,8 +314,51 @@
         }
       });
       refreshMediaTypeSelects();
+      renderTypeBar();
     }).catch(function () { /* keep the base list */ });
   }
+
+  function renderTypeBar() {
+    var bar = document.getElementById("type-bar");
+    var legend = document.getElementById("type-bar-legend");
+    if (!bar) return;
+
+    var total = statsByType.reduce(function (n, b) { return n + (b.count || 0); }, 0);
+    if (total <= 0) {
+      bar.innerHTML = "";
+      if (legend) legend.innerHTML = "";
+      return;
+    }
+
+    var html = "";
+    var legendHtml = "";
+    var used = 0;
+    statsByType.forEach(function (b, i) {
+      var count = b.count || 0;
+      if (count <= 0) return;
+      var isLast = i === statsByType.length - 1;
+      var pct = (count / total) * 100;
+      var width = isLast ? (100 - used) : pct;
+      used += pct;
+      var color = colorForMediaType(b.value);
+      html += '<button type="button" class="type-bar-seg" ' +
+        'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '" ' +
+        'style="width:' + width.toFixed(2) + '%;background:' + color + '" ' +
+        'title="' + esc(b.value) + ': ' + count + ' (' + pct.toFixed(1) + '%)" ' +
+        'aria-label="' + esc(b.value) + ', ' + count + ' items"></button>';
+      legendHtml += '<button type="button" class="type-bar-legend-item" ' +
+        'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '">' +
+        '<span class="type-bar-swatch" style="background:' + color + '"></span>' +
+        esc(b.value) + ' <span class="count">' + count + '</span></button>';
+    });
+    bar.innerHTML = html;
+    if (legend) legend.innerHTML = legendHtml;
+  }
+
+  window.renderTypeBar = renderTypeBar;
+  window.renderMediaTypeBar = renderTypeBar;
+  window.MEDIA_TYPE_COLORS = MEDIA_TYPE_COLORS;
+  window.colorForMediaType = colorForMediaType;
   // refreshMediaTypeSelects rebuilds the create and edit selects from mediaTypes
   // while preserving their current selection (including any legacy temp option).
   function refreshFilterTypeSelect() {
@@ -511,6 +581,23 @@
       }
     });
     window.addEventListener("popstate", route);
+
+    // type-bar click-to-filter (delegated; works even without the wrapper id)
+    document.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-type]") : null;
+      if (!btn) return;
+      var container = btn.closest ? btn.closest("#type-bar, #type-bar-legend, #type-bar-section, .type-bar, .type-bar-legend") : null;
+      if (!container) return;
+      var type = btn.getAttribute("data-type");
+      var sel = document.getElementById("f-type");
+      if (!sel) return;
+      if (Array.prototype.indexOf.call(sel.options, sel.querySelector('option[value="' + type + '"]')) === -1) {
+        var opt = document.createElement("option");
+        opt.value = type; opt.textContent = type; sel.appendChild(opt);
+      }
+      sel.value = type;
+      applyFilters();
+    });
   }
 
   function hide(id) {
@@ -885,6 +972,7 @@
       toast("Item created.", "success");
       state.cursor = "";
       renderList();
+      loadMediaTypes();
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -956,6 +1044,7 @@
         toast("Item deleted.", "success");
         if (location.pathname === "/item/" + deletingId) { navigate("/"); }
         renderList();
+        loadMediaTypes();
       }).catch(function () { toast("Network error.", "error"); });
     }
   }
