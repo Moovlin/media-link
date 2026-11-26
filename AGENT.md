@@ -31,5 +31,6 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
   in `sqlstore` and adapted by `store.Dialect` (`?` → `$n` for Postgres).
 - Handlers depend only on `auth.Principal` in the request context, not on a
   specific auth mechanism.
-- Docs: `README.md` (user/API guide), `PLAN.md` (backend design decisions),
-  `PLAN_WEBUI.md` (UI plan).
+- Deployment: `compose.yaml` (default), `compose.postgres.yaml` (opt-in
+  Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher); docs in
+  `README.md` / `PLAN.md` / `PLAN_WEBUI.md`.

@@ -96,7 +96,7 @@ Used when the app is deployed under a subpath (oauth2-proxy, subpath tunnel):
 ## MVP feature set
 
 1. **Sign-in** (token form, gated on `/version` `auth_strategies`).
-2. **Dashboard / list** with server-side filters: `q`, type, tag, status (dropdown), rating (slider), sort, cursor pagination, tag chips.
+2. **Dashboard / list** with server-side filters: `q`, type, tag, status select, collapsible panel with type, rating range and sort, cursor pagination, tag chips.
 3. **Item detail + editor** (title, url, media_type, status, rating star, notes, description, tags, metadata); "fetch metadata" button.
 4. **Tags** management (create/rename/delete), shown inline on the list.
 5. **Stats** page (counts by type/status/tag, avg rating, recent additions).

@@ -106,7 +106,11 @@ curl -X POST http://localhost:8080/api/v1/metadata/fetch \
   -d '{"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}'
 ```
 
-Returns `{title, description, thumbnail_url, site_name, suggested_type, embed_url}`. Add `"item_id": "<uuid>"` to save the result onto an existing item instead. Fetching is SSRF-hardened: http(s) only, no credentials in URLs, ports 80/443 only, DNS results and every dial target must be public, at most 3 redirects (re-validated each hop), 5s timeout and a 1 MiB body cap.
+Returns `{title, description, thumbnail_url, site_name, suggested_type, embed_url, source}`, where `source` is the extraction strategy that produced the title (`jsonld`, `opengraph`, `twitter`, `meta`, `html` or a provider such as `youtube`). Title and description are extracted in that order of preference, with YouTube oEmbed merged in first and a `<title>`/`<h1>`/first-paragraph fallback. Charset is decoded and non-UTF-8 pages are supported.
+
+Add `"item_id": "<uuid>"` to save the result onto an existing item and return the updated item instead. Empty title, description and thumbnail are filled; set `"overwrite": true` to replace values that already exist (or set `MEDIALINK_METADATA_FETCH_OVERWRITE=true` to make that the default). Create, replace and patch requests also accept a `description` field.
+
+Fetching is SSRF-hardened: http(s) only, no credentials in URLs, ports 80/443 only, DNS results and every dial target must be public, at most 3 redirects (re-validated each hop), 5s timeout and a 1 MiB body cap. Results are cached for `MEDIALINK_METADATA_CACHE_TTL` with request coalescing, a global concurrency cap and a per-token rate limit; failures are never cached. Extraction relies on server-rendered HTML and structured data, so fully client-rendered pages may not yield metadata.
 
 ### Statistics
 
@@ -159,8 +163,12 @@ Every variable is prefixed `MEDIALINK_`.
 | `PROXY_USER_HEADERS` | `Remote-User,X-Forwarded-User` | Headers read from a trusted proxy |
 | `METADATA_FETCH_ENABLED` | `true` | Enable the fetch endpoint |
 | `METADATA_FETCH_ON_CREATE` | `false` | Enrich automatically when creating items |
+| `METADATA_FETCH_OVERWRITE` | `false` | Replace existing title/description/thumbnail on fetch |
 | `METADATA_FETCH_TIMEOUT` | `5s` | Per-fetch timeout |
 | `METADATA_MAX_BODY_BYTES` | `1048576` | Max fetched response size |
+| `METADATA_CACHE_TTL` | `10m` | Cache duration for successful fetches |
+| `METADATA_MAX_CONCURRENCY` | `4` | Simultaneous page fetches |
+| `METADATA_RATE_LIMIT_PER_MINUTE` | `30` | Fetch requests allowed per token per minute |
 | `STATS_PUBLIC` | `false` | Allow unauthenticated `/api/v1/stats` |
 
 ### SQLite
@@ -238,6 +246,33 @@ make build    # binary at bin/medialink
 ```
 
 Tests use a temporary SQLite database and cover CRUD, validation, filters/pagination, tags, stats, auth and metadata parsing. Postgres integration tests are planned behind an `//go:build integration` tag.
+
+### Live reload while developing
+
+For local iteration, rebuild the container automatically whenever you edit Go
+source, templates/static assets, or migrations. This uses Docker Compose's
+native `develop.watch` (Compose v2.22+); the local setup has v5.3.1.
+
+```bash
+make docker-watch   # builds, starts, and watches in one foreground command
+```
+
+Prefer two terminals if you want the service running in the background too:
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up -d
+docker compose -f compose.yaml -f compose.dev.yaml watch
+```
+
+`compose.dev.yaml` (a dev-only override, never pushed to production) watches
+`./cmd`, `./internal`, `./migrations`, `go.mod`, `go.sum`, and `Dockerfile` and
+rebuilds on any change. Changes trigger a rebuild rather than a file sync because
+templates and static assets are embedded into the binary with `go:embed`, so a
+running container can't pick them up without recompiling. The SQLite database
+lives in the `medialink-data` named volume and therefore persists across
+rebuilds. The dev override also sets `MEDIALINK_LOG_LEVEL=debug`. Stop with
+Ctrl-C, then `make docker-dev-down` (use `docker compose -f compose.yaml -f
+compose.dev.yaml down -v` to also delete the dev database).
 
 ## Layout
 

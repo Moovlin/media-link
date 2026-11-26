@@ -1,0 +1,21 @@
+# Dev-only override: rebuild the image when source, embedded assets, or
+# migrations change. Usage: docker compose -f compose.yaml -f compose.dev.yaml up --watch
+services:
+  medialink:
+    restart: "no" # avoid restart loops while iterating; rebuild recreates the container
+    environment:
+      MEDIALINK_LOG_LEVEL: ${MEDIALINK_LOG_LEVEL:-debug}
+    develop:
+      watch:
+        - path: ./cmd
+          action: rebuild
+        - path: ./internal # includes embedded templates + static assets
+          action: rebuild
+        - path: ./migrations
+          action: rebuild
+        - path: ./go.mod
+          action: rebuild
+        - path: ./go.sum
+          action: rebuild
+        - path: ./Dockerfile
+          action: rebuild
