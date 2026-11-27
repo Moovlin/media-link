@@ -3,10 +3,13 @@
 package web
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"html/template"
 	"net/http"
+	"strings"
 
 	"github.com/media-link/media-link/internal/auth"
 	"github.com/media-link/media-link/internal/config"
@@ -62,6 +65,17 @@ func New(cfg *config.Config, version string) (*Handler, error) {
 			return template.JS(string(b))
 		},
 		"css": func(s string) template.CSS { return template.CSS(s) },
+		// asset appends a short hash of the embedded file to a static URL so
+		// browsers refetch it whenever the asset changes. No build step needed.
+		"asset": func(url string) string {
+			name := strings.TrimPrefix(url, "/static/")
+			data, err := WebFS.ReadFile("web/static/" + name)
+			if err != nil {
+				return url
+			}
+			sum := sha256.Sum256(data)
+			return url + "?v=" + hex.EncodeToString(sum[:])[:8]
+		},
 	}
 	t, err := template.New("").Funcs(funcs).ParseFS(WebFS, "web/templates/*.html")
 	if err != nil {

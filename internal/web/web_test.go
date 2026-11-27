@@ -101,6 +101,20 @@ func TestRenderWithoutTokenAuth(t *testing.T) {
 	}
 }
 
+// TestStylesheetIsCacheBusted ensures the stylesheet URL carries a content
+// hash so CSS updates are not served from the browser cache.
+func TestStylesheetIsCacheBusted(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+	if !regexp.MustCompile(`href="/static/css/app\.css\?v=[0-9a-f]{8}"`).MatchString(body) {
+		t.Fatalf("stylesheet URL is not cache-busted in rendered HTML")
+	}
+}
+
 // TestHiddenElementsAreStyled ensures the stylesheet overrides the UA default
 // for [hidden]. Without this, author `display` rules (e.g. .modal-overlay's
 // `display: flex`) win over the user-agent [hidden] rule and every modal and
@@ -295,7 +309,7 @@ func unique(vals [][]string, idx int) []string {
 // one <main class="content"> and no template nests its own <main>. The previous
 // bug rendered page content *after* </html>, so the container never applied.
 
-// TestIndexFilterMarkup ensures the new search filter UI is present and correctly 
+// TestIndexFilterMarkup ensures the new search filter UI is present and correctly
 // hidden by default. It also verifies that old IDs like f-apply are gone.
 func TestIndexFilterMarkup(t *testing.T) {
 	cfg := &config.Config{AuthStrategies: []string{"token"}}
