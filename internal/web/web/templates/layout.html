@@ -10,26 +10,48 @@
 </head>
 <body>
 <div class="shell">
-  <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="drawer" aria-label="Open menu">☰</button>
-  <div class="drawer-backdrop" id="drawer-backdrop"></div>
-  <nav class="drawer" id="drawer">
-    {{ if .Principal }}<div class="drawer-user" id="drawer-user">Signed in as <strong class="drawer-subject">{{ .Principal.Subject }}</strong> <span class="muted drawer-source">({{ .Principal.Source }})</span></div>{{ else }}<div class="drawer-user" id="drawer-user" hidden>Signed in as <strong class="drawer-subject"></strong> <span class="muted drawer-source"></span></div>{{ end }}
-    <div class="drawer-auth" id="drawer-auth" {{ if not .Principal }}hidden{{ end }}>
-      {{ if .Principal }}
-        {{ if eq .Principal.Source "oidc" }}
-        <form class="auth-form" method="post" action="{{ .MediaLink.OIDCLogoutURL }}">
-          <button class="btn btn-small" type="submit">Sign out</button>
-        </form>
-        {{ else }}
-        <button class="btn btn-small" type="button" data-clear-token>Sign out</button>
-        {{ end }}
-      {{ end }}
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="{{ .MediaLink.UIBase }}/" aria-label="Media Link home">
+        <span class="brand-media">media</span><span class="brand-link">link</span>
+      </a>
+      <button class="menu-toggle" id="menu-toggle" type="button"
+              aria-expanded="false" aria-controls="drawer" aria-label="Open menu">
+        <span class="menu-bars" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+      </button>
     </div>
-    <a href="{{ .MediaLink.UIBase }}/">Items</a>
-    <a href="{{ .MediaLink.UIBase }}/tags">Tags</a>
-    <a href="{{ .MediaLink.UIBase }}/stats">Stats</a>
-    {{ if and (not .Principal) .MediaLink.ShowSignIn }}<a href="{{ .MediaLink.UIBase }}/session" data-sign-in-link>Sign in with token</a>{{ end }}
-    {{ if and (not .Principal) .MediaLink.OIDCEnabled }}<a href="{{ .MediaLink.OIDCLoginURL }}" data-sign-in-link>Sign in with Pocket ID</a>{{ end }}
+  </header>
+  <div class="nav-backdrop" id="drawer-backdrop"></div>
+  <nav class="nav-panel" id="drawer" aria-label="Main" aria-hidden="true" inert>
+    <div class="nav-inner">
+      <div class="nav-links">
+        <a href="{{ .MediaLink.UIBase }}/">Items</a>
+        <a href="{{ .MediaLink.UIBase }}/tags">Tags</a>
+        <a href="{{ .MediaLink.UIBase }}/stats">Stats</a>
+        {{ if and (not .Principal) .MediaLink.ShowSignIn }}<a href="{{ .MediaLink.UIBase }}/session" data-sign-in-link>Sign in with token</a>{{ end }}
+        {{ if and (not .Principal) .MediaLink.OIDCEnabled }}<a href="{{ .MediaLink.OIDCLoginURL }}" data-sign-in-link>Sign in with Pocket ID</a>{{ end }}
+      </div>
+      <div class="nav-account">
+        {{ if .Principal }}
+        <div class="drawer-user" id="drawer-user">Signed in as <strong class="drawer-subject">{{ .Principal.Subject }}</strong> <span class="muted drawer-source">({{ .Principal.Source }})</span></div>
+        {{ else }}
+        <div class="drawer-user" id="drawer-user" hidden>Signed in as <strong class="drawer-subject"></strong> <span class="muted drawer-source"></span></div>
+        {{ end }}
+        <div class="drawer-auth" id="drawer-auth" {{ if not .Principal }}hidden{{ end }}>
+          {{ if .Principal }}
+            {{ if eq .Principal.Source "oidc" }}
+            <form class="auth-form" method="post" action="{{ .MediaLink.OIDCLogoutURL }}">
+              <button class="btn btn-small" type="submit">Sign out</button>
+            </form>
+            {{ else }}
+            <button class="btn btn-small" type="button" data-clear-token>Sign out</button>
+            {{ end }}
+          {{ end }}
+        </div>
+      </div>
+    </div>
   </nav>
   <main class="content">
   <div class="auth-bar" {{ if .Principal }}hidden{{ end }}><div class="auth">

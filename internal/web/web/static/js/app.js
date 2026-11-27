@@ -1392,11 +1392,20 @@
     var backdrop = document.getElementById("drawer-backdrop");
     if (!toggle || !drawer || !backdrop) return;
 
+    var firstLink = drawer.querySelector("a, button");
+
     function setOpen(open) {
       drawer.classList.toggle("open", open);
       backdrop.classList.toggle("open", open);
       toggle.setAttribute("aria-expanded", String(open));
       toggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+      drawer.setAttribute("aria-hidden", String(!open));
+      if (open) {
+        drawer.removeAttribute("inert");
+      } else {
+        drawer.setAttribute("inert", "");
+      }
+      if (open && firstLink) firstLink.focus({ preventScroll: true });
     }
 
     toggle.addEventListener("click", function () {
