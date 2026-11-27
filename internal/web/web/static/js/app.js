@@ -47,6 +47,9 @@
     limit: 20,
     tag: ""
   };
+  // PAGE_SIZE is how many items the API returns per request. The list grows in
+  // pages of this size as the user scrolls; pagination is invisible to them.
+  var PAGE_SIZE = 20;
   var editing = null;
   var statsByType = [];
   var deletingId = null;
@@ -55,6 +58,15 @@
   // by the delete dialog to name the item being removed.
   var itemsById = {};
   var loadMoreCursor = null;
+  // True while a page request is in flight. Guards against the scroll
+  // observer firing a second request for the same page.
+  var listLoading = false;
+  // True when the API said another page exists.
+  var hasMore = false;
+  // The observer that watches the sentinel below the list to trigger the next
+  // page. Created lazily because IntersectionObserver is not available in
+  // every environment (older browsers, jsdom).
+  var scrollObserver = null;
   var principal = null;
   var createMetaTimer = null;
   var createMetaSeq = 0;
@@ -933,31 +945,106 @@
     }
   }
 
-  function renderList() {
+  // renderList loads a page of items. With reset (the default) it replaces
+  // the list; without it the page is appended, which is how the next page
+  // joins the items already on screen. It returns false when a request was
+  // already in flight, so the caller can undo any state it changed.
+  function renderList(reset) {
     var el = document.getElementById("items");
-    if (!el) return;
+    if (!el) return false;
+    if (listLoading) return false;
+    listLoading = true;
+    var append = reset === false;
+    state.limit = PAGE_SIZE;
+    // A reset starts the list over from the first page, so any cursor left
+    // over from a previous scroll must be dropped. Otherwise the refresh
+    // would fetch a later page and the user would see a random subset.
+    if (!append) state.cursor = "";
+    updateLoadMoreUI();
+
     API.listItems(state).then(function (res) {
+      listLoading = false;
       if (!res.ok) { toast("Failed to load items.", "error"); return; }
-      var items = (res.data && Array.isArray(res.data.items)) ? res.data.items : [];
+      var data = res.data || {};
+      var items = Array.isArray(data.items) ? data.items : [];
       var html = "";
-      itemsById = {};
+      if (!append) itemsById = {};
       items.forEach(function (item) {
         itemsById[item.id] = item;
         html += renderCard(item);
       });
-      el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
+
+      if (append) {
+        // Append the new page after the existing cards.
+        var holder = document.createElement("div");
+        holder.innerHTML = html;
+        while (holder.firstChild) el.appendChild(holder.firstChild);
+      } else {
+        el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
+      }
+
       initThumbnails();
-      setNewItemLabel(items.length === 0 ? state.q : "");
-      loadMoreCursor = res.data.cursor;
-      var lm = document.getElementById("load-more");
-      lm.style.display = !loadMoreCursor ? "none" : "";
+      setNewItemLabel(!append && items.length === 0 ? state.q : "");
+
+      // The API paginates with a cursor: next_cursor points at the following
+      // page and has_more says whether one exists.
+      loadMoreCursor = data.next_cursor || data.cursor || "";
+      hasMore = !!(loadMoreCursor || data.has_more);
+      updateLoadMoreUI();
+
       if (createOnEmptyPending) {
         var pendingQuery = createOnEmptyQuery;
         createOnEmptyPending = false;
         createOnEmptyQuery = "";
         if (pendingQuery && items.length === 0) openCreate(pendingQuery);
       }
-    }).catch(function () { toast("Network error.", "error"); });
+    }).catch(function () {
+      listLoading = false;
+      toast("Network error.", "error");
+    });
+    return true;
+  }
+
+  // updateLoadMoreUI reflects whether another page exists. The button stays
+  // in the DOM as a keyboard-accessible fallback for the automatic scrolling.
+  function updateLoadMoreUI() {
+    var wrap = document.getElementById("load-more-wrap");
+    var btn = document.getElementById("load-more");
+    if (wrap) wrap.hidden = !hasMore;
+    if (btn) {
+      btn.style.display = hasMore ? "" : "none";
+      btn.disabled = listLoading;
+      btn.textContent = listLoading ? "Loading…" : "Load more";
+    }
+  }
+
+  // loadMore fetches the next page and appends it. It is a no-op while a
+  // request is in flight or when the last page was reached.
+  function loadMore() {
+    if (listLoading || !hasMore || !loadMoreCursor) return;
+    var cursor = loadMoreCursor;
+    state.cursor = cursor;
+    if (renderList(false) === false) {
+      // The request could not start, so the cursor must not advance or a
+      // page would be skipped.
+      state.cursor = "";
+    }
+  }
+
+  // setupScrollObserver watches the sentinel below the list and loads the
+  // next page when it scrolls into view. Environments without
+  // IntersectionObserver keep the explicit "Load more" button instead.
+  function setupScrollObserver() {
+    var sentinel = document.getElementById("list-sentinel");
+    if (!sentinel) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    if (scrollObserver) return;
+    scrollObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) loadMore();
+      });
+    }, { rootMargin: "200px 0px" });
+    scrollObserver.observe(sentinel);
   }
 
   function renderCard(item) {
@@ -993,13 +1080,6 @@
   }
 
   function wireCardActions() { /* delegation handles clicks on #items */ }
-
-  function loadMore() {
-    if (loadMoreCursor) {
-      state.cursor = loadMoreCursor;
-      renderList();
-    }
-  }
 
   // ---- item ----
   function renderItem(id) {
@@ -1450,6 +1530,7 @@
     booted = true;
     bindEvents();
     setupDrawer();
+    setupScrollObserver();
     syncFilterInputs();
     route();
     loadMediaTypes();

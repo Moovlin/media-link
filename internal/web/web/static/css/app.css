@@ -385,6 +385,12 @@ a:hover {
   margin-top: 1.5rem;
 }
 
+/* Invisible marker watched by the scroll observer to pull in the next page. */
+.list-sentinel {
+  height: 1px;
+  margin-top: 1.5rem;
+}
+
 .footer {
   width: 100%;
   max-width: var(--shell-width);
