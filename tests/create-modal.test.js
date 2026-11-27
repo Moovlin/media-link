@@ -11,6 +11,7 @@ const { JSDOM } = require("jsdom");
 const APP_JS = fs.readFileSync(path.join(__dirname, "..", "internal", "web", "web", "static", "js", "app.js"), "utf8");
 
 const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
+  <input id="f-q" type="search">
   <div id="items"></div>
   <button id="load-more"></button>
   <div id="new-item" class="btn">New item</div>
@@ -61,11 +62,12 @@ function boot() {
   dom.window.setTimeout = function () { return 0; };
   dom.window.eval(
     "window.MediaLinkAPI = {" +
-    "listItems: function () { return Promise.resolve({ ok: true, data: { items: [], cursor: '' } }); }," +
+    "listItems: function () { window.__listCalls++; return Promise.resolve({ ok: true, data: { items: [], cursor: '' } }); }," +
     "createItem: function (body) { window.__createCalls.push(body); return Promise.resolve({ ok: true, data: {} }); }" +
     "};" +
     "window.MediaLinkToken = function () { return ''; };" +
     "window.__createCalls = [];" +
+    "window.__listCalls = 0;" +
     "window.toast = function(msg, type) {" +
     "  const container = window.document.getElementById('toast-container');" +
     "  if (container) {" +
@@ -141,6 +143,31 @@ test("valid input creates the item and closes the modal", async function () {
   assert.strictEqual(dom.window.__createCalls[0].title, "A book");
   assert.strictEqual(dom.window.__createCalls[0].url, "https://example.com/book");
   assert.strictEqual(w.document.getElementById("create-modal").hidden, true, "modal closes on success");
+});
+
+test("successful create clears the search bar and re-applies filters", async function () {
+  const { w, dom } = boot();
+  setVal(w, "f-q", "a search term");
+  setVal(w, "c-title", "A book");
+  setVal(w, "c-url", "https://example.com/book");
+  const listCallsBefore = dom.window.__listCalls;
+  submit(w.document.getElementById("create-form"));
+  await flush();
+  assert.strictEqual(dom.window.__createCalls.length, 1, "createItem called once");
+  assert.strictEqual(w.document.getElementById("f-q").value, "", "search bar is cleared");
+  assert.strictEqual(dom.window.__listCalls, listCallsBefore + 1, "list is refreshed after clearing");
+});
+
+test("failed create leaves the search bar intact", async function () {
+  const { w, dom } = boot();
+  w.MediaLinkAPI.createItem = function () { return Promise.resolve({ ok: false }); };
+  setVal(w, "f-q", "a search term");
+  setVal(w, "c-title", "A book");
+  setVal(w, "c-url", "https://example.com/book");
+  submit(w.document.getElementById("create-form"));
+  await flush();
+  assert.strictEqual(w.document.getElementById("f-q").value, "a search term", "search bar is unchanged");
+  assert.strictEqual(w.document.getElementById("create-modal").hidden, false, "modal stays open");
 });
 
 test("rating field is hidden by default when status is planned", function () {

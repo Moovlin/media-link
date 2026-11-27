@@ -1390,8 +1390,8 @@
       if (!res.ok) { toast("Could not create item.", "error"); return; }
       hide("create-modal");
       toast("Item created.", "success");
-      state.cursor = "";
-      renderList();
+      setVal("f-q", "");
+      applyFilters();
       loadMediaTypes();
     }).catch(function () { toast("Network error.", "error"); });
   }
