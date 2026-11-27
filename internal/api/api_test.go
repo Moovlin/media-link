@@ -307,6 +307,50 @@ func TestListFiltersAndPagination(t *testing.T) {
 	}
 }
 
+// TestListExposesThumbnailFetchState pins the contract the web UI relies on
+// to decide which items still need a thumbnail fetch: every list item carries
+// fetched_at and thumbnail_url, and fetched_at is null until a metadata fetch
+// has been performed for that item.
+func TestListExposesThumbnailFetchState(t *testing.T) {
+	fetcher := &stubFetcher{meta: scraped()}
+	env := newTestEnvWithFetcher(t, metadataTestConfig(t), fetcher)
+
+	created := env.do(t, http.MethodPost, "/api/v1/items", `{
+		"title":"Manual title", "url":"https://example.com/a", "media_type":"article"
+	}`, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	item := decode[model.Item](t, created)
+
+	// Before any fetch the item reports no fetch and no thumbnail, so the UI
+	// knows it still needs one.
+	page := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items", "", true))
+	if len(page.Items) != 1 {
+		t.Fatalf("list items = %d, want 1", len(page.Items))
+	}
+	if page.Items[0].FetchedAt != nil {
+		t.Errorf("fetched_at = %v, want null before a fetch", *page.Items[0].FetchedAt)
+	}
+	if page.Items[0].ThumbnailURL != "" {
+		t.Errorf("thumbnail_url = %q, want empty before a fetch", page.Items[0].ThumbnailURL)
+	}
+
+	// After a fetch both fields are populated, so the UI skips the item.
+	res := env.do(t, http.MethodPost, "/api/v1/metadata/fetch",
+		`{"url":"https://example.com/a","item_id":"`+item.ID+`"}`, true)
+	if res.Code != http.StatusOK {
+		t.Fatalf("fetch status = %d: %s", res.Code, res.Body.String())
+	}
+	page = decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items", "", true))
+	if page.Items[0].FetchedAt == nil {
+		t.Error("fetched_at is null after a fetch, want a timestamp")
+	}
+	if page.Items[0].ThumbnailURL != "https://example.com/cover.jpg" {
+		t.Errorf("thumbnail_url = %q, want the scraped image", page.Items[0].ThumbnailURL)
+	}
+}
+
 func TestTagsAndStats(t *testing.T) {
 	env := newTestEnv(t)
 	for _, body := range []string{

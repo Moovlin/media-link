@@ -50,6 +50,10 @@
   // PAGE_SIZE is how many items the API returns per request. The list grows in
   // pages of this size as the user scrolls; pagination is invisible to them.
   var PAGE_SIZE = 20;
+  // How many thumbnail metadata fetches may be in flight at once. The server
+  // rate-limits metadata fetches per principal, so the client spreads them out
+  // instead of firing one request per item at the same moment.
+  var THUMB_FETCH_CONCURRENCY = 2;
   var editing = null;
   var statsByType = [];
   var deletingId = null;
@@ -67,6 +71,14 @@
   // page. Created lazily because IntersectionObserver is not available in
   // every environment (older browsers, jsdom).
   var scrollObserver = null;
+  // Items already auto-fetched, so a re-render never refetches them.
+  var autoFetched = {};
+  // Items currently being auto-fetched, to avoid duplicate in-flight requests.
+  var autoFetching = {};
+  // Items waiting for an automatic thumbnail fetch, and the number of
+  // requests currently in flight.
+  var thumbQueue = [];
+  var thumbActive = 0;
   var principal = null;
   var createMetaTimer = null;
   var createMetaSeq = 0;
@@ -992,6 +1004,16 @@
       hasMore = !!(loadMoreCursor || data.has_more);
       updateLoadMoreUI();
 
+      // Only the newly loaded page is eligible for automatic thumbnail
+      // fetching; items already on screen were handled when they arrived.
+      // A reset drops the queue and the "already attempted" marks so the
+      // fresh result set is reconsidered from scratch.
+      if (!append) {
+        autoFetched = {};
+        thumbQueue = [];
+      }
+      queueThumbnailFetches(items);
+
       if (createOnEmptyPending) {
         var pendingQuery = createOnEmptyQuery;
         createOnEmptyPending = false;
@@ -1081,6 +1103,97 @@
 
   function wireCardActions() { /* delegation handles clicks on #items */ }
 
+  // ---- thumbnail auto-fetch ----
+  // Items that have never been fetched (fetched_at is null) and have a URL
+  // can have their thumbnail retrieved from the page's metadata. Newly loaded
+  // pages trigger this automatically so thumbnails fill in as the user
+  // scrolls, without them having to press "Fetch" on every card.
+  function needsThumbnailFetch(item) {
+    if (!item || !item.url) return false;
+    if (item.fetched_at) return false;          // a fetch already happened
+    if (item.thumbnail_url) return false;       // already has an image
+    if (!getMetaFetch() || !API.fetchMetadata) return false;
+    if (autoFetched[item.id] || autoFetching[item.id]) return false;
+    return true;
+  }
+
+  // queueThumbnailFetches schedules a metadata fetch for every eligible item
+  // in the page. Requests are issued a few at a time with a small gap so a
+  // full page of items does not arrive at the server's metadata rate limit
+  // all at once.
+  function queueThumbnailFetches(items) {
+    if (!getMetaFetch() || !API.fetchMetadata) return;
+    var pending = [];
+    (items || []).forEach(function (item) {
+      if (needsThumbnailFetch(item)) pending.push(item);
+    });
+    if (!pending.length) return;
+    pending.forEach(function (item) { thumbQueue.push(item); });
+    pumpThumbQueue();
+  }
+
+  // pumpThumbQueue starts queued fetches while fewer than
+  // THUMB_FETCH_CONCURRENCY are in flight.
+  function pumpThumbQueue() {
+    while (thumbActive < THUMB_FETCH_CONCURRENCY && thumbQueue.length) {
+      var item = thumbQueue.shift();
+      if (!needsThumbnailFetch(item)) continue;
+      thumbActive++;
+      autoFetchThumbnail(item, pumpThumbQueue);
+    }
+  }
+
+  // autoFetchThumbnail fetches metadata for one item and updates its card in
+  // place so the thumbnail appears without a full list reload. Failures are
+  // silent: the card still works, it just has no image.
+  function autoFetchThumbnail(item, done) {
+    if (!needsThumbnailFetch(item)) {
+      if (done) done();
+      return;
+    }
+    autoFetching[item.id] = true;
+    API.fetchMetadata({ url: item.url, item_id: item.id }).then(function (res) {
+      delete autoFetching[item.id];
+      thumbActive--;
+      // Mark as attempted either way so a failing page is not retried on
+      // every scroll.
+      autoFetched[item.id] = true;
+      if (res.ok && res.data) applyFetchedItem(item.id, res.data);
+      if (done) done();
+    }).catch(function () {
+      delete autoFetching[item.id];
+      thumbActive--;
+      autoFetched[item.id] = true;
+      if (done) done();
+    });
+  }
+
+  // findCard locates the rendered card for an item id.
+  function findCard(id) {
+    var items = document.getElementById("items");
+    if (!items) return null;
+    var cards = items.querySelectorAll(".item-card");
+    for (var i = 0; i < cards.length; i++) {
+      var btn = cards[i].querySelector('[data-action="edit"]');
+      if (btn && btn.getAttribute("data-id") === id) return cards[i];
+    }
+    return null;
+  }
+
+  // applyThumbnail inserts the image into a card that had no media slot and
+  // wires up the load/error handlers.
+  function applyThumbnail(card, thumbnailURL) {
+    if (!card || !thumbnailURL) return;
+    var media = card.querySelector(".card-media");
+    if (!media) {
+      media = document.createElement("div");
+      media.className = "card-media";
+      media.innerHTML = '<div class="skeleton"></div><img class="thumbnail" src="' + esc(thumbnailURL) + '" alt="" loading="lazy">';
+      card.insertBefore(media, card.firstChild);
+    }
+    initThumbnails();
+  }
+
   // ---- item ----
   function renderItem(id) {
     API.getItem(id).then(function (res) {
@@ -1126,8 +1239,29 @@
       if (!res.ok) { toast(res.text || "Fetch failed.", "error"); return; }
       toast("Metadata updated.", "success");
       renderItem(item.id);
-      renderList();
+      // Update the card in place so the list keeps the pages the user has
+      // already scrolled through.
+      applyFetchedItem(item.id, res.data);
     }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // applyFetchedItem merges a freshly fetched item into the rendered list and
+  // refreshes its card, without reloading the whole list.
+  function applyFetchedItem(id, updated) {
+    if (!updated) return;
+    var cached = itemsById[id];
+    if (cached) {
+      cached.thumbnail_url = updated.thumbnail_url || cached.thumbnail_url;
+      cached.title = updated.title || cached.title;
+      cached.description = updated.description || cached.description;
+    }
+    var card = findCard(id);
+    if (!card) return;
+    var title = card.querySelector(".card-body > h3 a");
+    if (title && updated.title) title.textContent = updated.title;
+    var desc = card.querySelector(".card-body > .description");
+    if (desc && updated.description) desc.textContent = updated.description;
+    if (updated.thumbnail_url) applyThumbnail(card, updated.thumbnail_url);
   }
 
   // fetchMetadataForCreate pre-fills the create form without saving anything
@@ -1506,6 +1640,10 @@
   // ---- thumbnails: fade in on load, keep the skeleton on error ----
   function initThumbnails() {
     document.querySelectorAll(".thumbnail").forEach(function (img) {
+      // Skip images that already have handlers, so re-running this (after an
+      // in-place update) does not attach a second pair of listeners.
+      if (img.dataset.thumbBound === "1") return;
+      img.dataset.thumbBound = "1";
       img.addEventListener("load", function () {
         var media = img.closest(".card-media");
         if (media) {

@@ -7,8 +7,9 @@ entry-point block named after the page (`index`, `item`, `tags`, `stats`,
 - `layout.html` — shared shell: `<head>` (CSS links and injected
   `window.MediaLink` config), topbar with nav + auth slot, `<main class="content">`,
   footer, and the script tags for htmx/api.js/app.js.
-- `index.html` — list/dashboard: filter form, items container, load-more button,
-  and create/edit/delete modals.
+- `index.html` — list/dashboard: filter form, items container, the scroll
+  sentinel that triggers loading the next page, load-more button, and
+  create/edit/delete modals.
 - `item.html` — item detail shell plus an inline edit form.
 - `tags.html` — tags table and new/rename tag modal.
 - `stats.html` — stats container fed by `app.js`.

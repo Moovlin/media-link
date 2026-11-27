@@ -1,4 +1,5 @@
-/* Behavioural tests for the paginated (infinite scroll) list.
+/* Behavioural tests for the paginated (infinite scroll) list and the
+   automatic thumbnail fetch that runs for newly loaded items.
    Run with `npm run test:js`. */
 "use strict";
 
@@ -218,6 +219,99 @@ test("loading stops when the last page is reached", async function () {
   triggerScroll(w);
   await flush();
   assert.strictEqual(w.__listCalls.length, 2, "no extra request past the last page");
+});
+
+test("items that were never fetched get their thumbnail fetched automatically", async function () {
+  const w = boot([
+    { items: [item("a"), item("b")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  assert.strictEqual(w.__fetchCalls.length, 2, "both unfetched items triggered a fetch");
+  assert.deepStrictEqual(w.__fetchCalls.map(function (c) { return c.item_id; }).sort(), ["a", "b"]);
+  assert.ok(w.__fetchCalls.every(function (c) { return c.url; }), "each fetch carries the url");
+});
+
+test("items that already have fetched_at are not fetched again", async function () {
+  const w = boot([
+    {
+      items: [
+        item("a", { fetched_at: "2026-01-01T00:00:00Z" }),
+        item("b", { thumbnail_url: "https://img/existing.jpg" })
+      ],
+      next_cursor: null,
+      has_more: false
+    }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  assert.strictEqual(w.__fetchCalls.length, 0, "no fetch for already-fetched items");
+});
+
+test("items without a url are not fetched", async function () {
+  const w = boot([
+    { items: [item("a", { url: "" })], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  assert.strictEqual(w.__fetchCalls.length, 0, "no fetch for a url-less item");
+});
+
+test("no automatic fetch happens when metadata fetching is disabled", async function () {
+  const w = boot(
+    [{ items: [item("a")], next_cursor: null, has_more: false }],
+    { metaFetch: false }
+  );
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  assert.strictEqual(w.__fetchCalls.length, 0, "no fetch when MetaFetch is off");
+});
+
+test("the fetched thumbnail is inserted into the card in place", async function () {
+  const w = boot([
+    { items: [item("a")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  const card = cards(w)[0];
+  const img = card.querySelector(".thumbnail");
+  assert.ok(img, "card gained a thumbnail element");
+  assert.strictEqual(img.getAttribute("src"), "https://img/a.jpg", "thumbnail src set");
+});
+
+test("only the newly loaded page is auto-fetched, the earlier page is not repeated", async function () {
+  const w = boot([
+    { items: [item("a")], next_cursor: "c1", has_more: true },
+    { items: [item("b")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+  assert.strictEqual(w.__fetchCalls.length, 1, "first page fetched once");
+
+  triggerScroll(w);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  var ids = w.__fetchCalls.map(function (c) { return c.item_id; });
+  assert.strictEqual(ids.length, 2, "only the new item was fetched");
+  assert.ok(ids.indexOf("a") !== -1 && ids.indexOf("b") !== -1, "both items fetched overall");
+});
+
+test("a failing automatic fetch does not break the list", async function () {
+  const w = boot(
+    [{ items: [item("a")], next_cursor: null, has_more: false }],
+    { fetchFails: true }
+  );
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  assert.strictEqual(cards(w).length, 1, "card still rendered");
+  assert.strictEqual(w.document.querySelectorAll(".toast.error").length, 0, "no error toast shown");
 });
 
 test("a filter change resets the list to the first page", async function () {
