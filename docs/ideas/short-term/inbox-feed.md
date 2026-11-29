@@ -2,6 +2,8 @@
 
 **Window:** Short term
 **Rough size:** 3–5 days (definition (a), immediate write, one page)
+**Status:** Implemented — definition (a), immediate write, one page. See
+[What was built](#what-was-built) at the end.
 
 ## Goal
 
@@ -99,3 +101,96 @@ items.
 - The card rendering in `renderCard` and the detail rendering in `renderDetail`
   are separate functions; the inbox card should reuse `renderCard`'s structure
   rather than adding a third variant.
+
+## What was built
+
+Definition (a), immediate write, one page — the three recommendations in this
+document were followed as written.
+
+- **Inbox** = items carrying the `inbox` **tag**. No schema change, no
+  migration. The queue is loaded oldest first (`sort=created_at&order=asc`),
+  so it drains in capture order. The status is not consulted.
+- **Page** at `/inbox`, with a nav link, its own template (`inbox.html`) and a
+  route in `internal/web/web.go`.
+- **Inline tag editor**: every card carries the tag picker permanently visible
+  (no modal, no open/close round-trip). It lists *every* known tag with the
+  item's own tags checked, so the tag to add is one click away.
+- **Immediate write**: applying a card's tags sends `PATCH /api/v1/items/{id}`
+  with only `{tags: [...]}`. The card then advances to the next one.
+- **Done button**: advances a card without writing, for items whose tags are
+  already right.
+- **Review panel**: the session keeps a client-side undo list of what it
+  changed (before → after, capped at 300 entries) and the panel can revert any
+  entry by sending the previous tag list back.
+
+### Changed after the first build
+
+The inbox originally used the status `planned` as its membership rule. It now
+uses the `inbox` **tag** instead, which changes four things:
+
+- The queue is loaded with `tag=inbox` rather than `status=planned`. The API
+  already supported the tag filter, so this needed no server change.
+- The `inbox` marker is **hidden from the picker**. It is the marker that put
+  the item in the queue, not one of the labels the user chose, and showing it
+  would let it be unchecked by accident. It is still offered in the ordinary
+  edit modal, where adding or removing it is a deliberate act.
+- **Applying a card drops the marker**, so the item leaves the inbox for good
+  rather than just for the session. This is still one tags-only PATCH: the API
+  takes a list of tag names, so the visible names and the marker are the same
+  field.
+- The **Done button** does the same — it writes the item's tags without the
+  marker, so an item whose tags are already right still leaves the inbox.
+
+A per-card **"+ tag" input** was added at the same time: typing a name
+creates the tag through `POST /api/v1/tags` and ticks it on that card. The
+card is not written until "Apply tags" is pressed, so a pass stays at one
+deliberate write per card.
+
+### Deviations from the spec
+
+- The picker was **not** reused as-is. `renderTagPicker` only listed the tags
+  the item already had, which is right for the edit modal but useless in the
+  inbox — there would be no tag to add. The inbox has its own picker
+  (`renderInboxTagPicker`) that lists every known tag; `renderTagPicker` was
+  still refactored to take a container so the two share the chip rendering.
+- The card does not reuse `renderCard` wholesale. It reuses `cardLinkAttrs`,
+  `badgeClass` and the chip markup, but an inbox card has a different body (the
+  tag editor instead of the action row).
+
+### Bugs this uncovered
+
+Building the feature surfaced three pre-existing bugs in the tag picker that
+had been silently corrupting tags. All three are fixed, and
+`tests/tag-picker.test.js` locks them down:
+
+1. **The picker never drew the item's tags as checked.** `renderTagPicker`
+   rendered the checkboxes but left them all unchecked, so the picker always
+   read as empty.
+2. **The checked boxes were never read back.** `multi(id)` only looked at
+   `<option>` elements, which is the `<select multiple>` shape; the tag picker
+   is a group of `<input type=checkbox>`. `multi("e-tags")` therefore always
+   returned `[]`, and **saving any item in the edit modal dropped all of its
+   tags**.
+3. **Tag ids were written where the API wants names.** The API's `tags` field
+   takes names — the store looks a tag up by name and creates it when it is
+   missing. Sending an id created a new tag literally named after the UUID
+   (`61d6df75-ab56-4c58-9c41-b14ea05809ee`) and attached the item to it.
+
+The fix for the third one is `tagNamesFromIds`, used by both the inbox and the
+edit modal, plus `ensureTags` so the tag list is in the cache before a write
+resolves names. The tag list is fetched lazily when a picker is opened rather
+than at boot, so pages that never touch tags make no extra request.
+
+### Tests
+
+- `internal/web/web_test.go` — `GET /inbox` renders 200 with the queue
+  container and a closed review panel; the nav link is on every page.
+- `tests/inbox-feed.test.js` — the queue loads items tagged `inbox` oldest
+  first and leaves untagged items out; the marker is hidden from the picker; a
+  tag change sends a tags-only PATCH, drops the marker and advances; "Done"
+  drops the marker too; the review panel lists and reverts a change (the
+  revert restores the marker, so the item comes back); a failed write keeps
+  the card; a new tag is created on a card and ticked without writing; the
+  client never sends ids.
+- `tests/tag-picker.test.js` — the picker draws the item's tags checked, and
+  saving the edit modal keeps them.

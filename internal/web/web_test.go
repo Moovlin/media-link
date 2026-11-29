@@ -54,6 +54,9 @@ func TestRenderPages(t *testing.T) {
 		{"/item/", []string{"Loading item…", "item-view"}, nil},
 		{"/tags", []string{"Loading tags…", "New tag"}, nil},
 		{"/stats", []string{"Loading stats…", "stats-view"}, nil},
+		// The inbox queue is populated client-side from the API, so the server
+		// only renders the container and its loading state.
+		{"/inbox", []string{"Loading inbox…", "inbox-queue", "inbox-review"}, nil},
 		{"/session", []string{"Sign in", "medialink token create"}, nil},
 	}
 	// Render without a principal so the auth-dependent "Sign in" link is
@@ -220,7 +223,7 @@ func TestClientScriptsIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("web.New: %v", err)
 	}
-	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/session"} {
+	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/inbox", "/session"} {
 		body := render(t, h, path, false)
 		for _, script := range []string{"/static/js/api.js", "/static/js/app.js"} {
 			if !strings.Contains(body, `<script src="`+script+`?v=`) {
@@ -416,5 +419,40 @@ func TestModalsAreAccessible(t *testing.T) {
 	}
 	if overlays != ariaModal {
 		t.Errorf("modal-overlay count %d != aria-modal=\"true\" count %d", overlays, ariaModal)
+	}
+}
+
+// TestInboxNavLink ensures the inbox is reachable from the nav on every page,
+// and that the inbox page renders its queue and its (initially closed) review
+// panel. The review panel is hidden until a pass changes something, so it must
+// not be open on load.
+func TestInboxNavLink(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+
+	for _, path := range []string{"/", "/tags", "/stats"} {
+		body := render(t, h, path, false)
+		if !strings.Contains(body, `href="/inbox"`) {
+			t.Errorf("%s: nav is missing the /inbox link", path)
+		}
+	}
+
+	body := render(t, h, "/inbox", false)
+	if !strings.Contains(body, `id="inbox-queue"`) {
+		t.Error("inbox page is missing the queue container")
+	}
+	if !strings.Contains(body, `id="inbox-review"`) {
+		t.Error("inbox page is missing the review panel")
+	}
+	// The review panel starts closed.
+	if !regexp.MustCompile(`id="inbox-review"[^>]*hidden[^>]*>`).MatchString(body) {
+		t.Error("the inbox review panel should be hidden on load")
+	}
+	// The review toggle starts hidden too: there is nothing to review yet.
+	if !regexp.MustCompile(`id="inbox-review-toggle"[^>]*hidden[^>]*>`).MatchString(body) {
+		t.Error("the inbox review toggle should be hidden on load")
 	}
 }

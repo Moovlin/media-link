@@ -109,8 +109,16 @@
     });
   }
   function val(id) { var el = document.getElementById(id); return el ? el.value : ""; }
+  // multi collects the values of a multi-valued control. It handles both
+  // shapes the UI uses: a <select multiple> (whose options carry the value)
+  // and a group of checkboxes (the tag picker). Reading only options meant
+  // the checkbox group always came back empty.
   function multi(id) {
-    return Array.from(document.querySelectorAll("#" + id + " option:checked")).map(function (o) { return o.value; });
+    var el = document.getElementById(id);
+    if (!el) return [];
+    var values = Array.from(el.querySelectorAll("option:checked")).map(function (o) { return o.value; });
+    if (values.length) return values;
+    return Array.from(el.querySelectorAll("input[type=checkbox]:checked")).map(function (i) { return i.value; });
   }
   // Chips use aria-pressed to mark the currently-selected values.
 
@@ -671,6 +679,42 @@
     });
     document.getElementById("session-form") && document
       .getElementById("session-form").addEventListener("submit", function (e) { e.preventDefault(); signIn(); });
+    // The inbox queue: applying a card's tags writes them and advances to the
+    // next card; the Done button takes the card out of the inbox; the Add
+    // button creates a new tag and ticks it on that card.
+    document.getElementById("inbox-queue") && document
+      .getElementById("inbox-queue").addEventListener("click", function (e) {
+        var btn = e.target.closest
+          ? e.target.closest("[data-inbox-apply], [data-inbox-done], [data-inbox-add-tag]")
+          : null;
+        if (!btn) return;
+        var applyId = btn.getAttribute("data-inbox-apply");
+        if (applyId) { applyInboxTags(applyId); return; }
+        var doneId = btn.getAttribute("data-inbox-done");
+        if (doneId) { doneInbox(doneId); return; }
+        var addId = btn.getAttribute("data-inbox-add-tag");
+        if (addId) { addInboxTag(addId); return; }
+      });
+    // Enter in the new-tag field adds the tag, like pressing Add.
+    document.getElementById("inbox-queue") && document
+      .getElementById("inbox-queue").addEventListener("keydown", function (e) {
+        if (e.key !== "Enter") return;
+        var input = e.target.closest ? e.target.closest("[data-inbox-new-tag]") : null;
+        if (!input) return;
+        e.preventDefault();
+        addInboxTag(input.getAttribute("data-inbox-new-tag"));
+      });
+    document.getElementById("inbox-review-list") && document
+      .getElementById("inbox-review-list").addEventListener("click", function (e) {
+        var btn = e.target.closest ? e.target.closest("[data-inbox-revert]") : null;
+        if (!btn) return;
+        revertInboxChange(btn.getAttribute("data-inbox-revert"));
+      });
+    document.getElementById("inbox-review-toggle") && document
+      .getElementById("inbox-review-toggle").addEventListener("click", function () {
+        inboxReviewOpen = !inboxReviewOpen;
+        updateInboxReviewUI();
+      });
     document.addEventListener("click", function (e) {
       var closer = e.target.closest ? e.target.closest("[data-close]") : null;
       if (closer) {
@@ -728,6 +772,9 @@
       createOnEmptyPending = false;
       createOnEmptyQuery = "";
     }
+    // Closing the review panel has to be remembered: the next refresh would
+    // otherwise open it again over the user's work.
+    if (id === "inbox-review") inboxReviewOpen = false;
     var el = document.getElementById(id);
     if (el) el.hidden = true;
   }
@@ -775,6 +822,7 @@
     if (path === "/session") { renderSession(); return; }
     if (path === "/tags") { renderTags(); return; }
     if (path === "/stats") { renderStats(); return; }
+    if (path === "/inbox") { renderInbox(); return; }
     var m = /^\/item\/([^/?#]+)$/.exec(path);
     if (m) { renderItem(m[1]); return; }
     renderList();
@@ -1247,6 +1295,12 @@
       pendingRefresh = mergeScope(pendingRefresh, scope);
       return;
     }
+    // The inbox queue has the same problem: a reload issued while its page is
+    // in flight would be dropped, so it is parked the same way.
+    if (scope.inbox && inboxLoading) {
+      pendingRefresh = mergeScope(pendingRefresh, scope);
+      return;
+    }
     applyRefresh(scope);
   }
 
@@ -1258,6 +1312,11 @@
     // are drawn from each item's tag names, which the server keeps current), so
     // the tags scope refreshes the table/picker AND asks for a list reload.
     if (scope.tags) renderTags();
+    // The inbox has its own queue, so it reloads through its own renderer
+    // rather than the list. It must not run at the same time as the tags
+    // scope's picker refresh, or the card's checkboxes would be redrawn from
+    // a stale item list.
+    if (scope.inbox) renderInbox();
     // Pass undefined, not false: a refresh is always a reset so pagination
     // starts over at page one. The flag only selects the diff path.
     if (scope.list || scope.tags) renderList(undefined, !!scope.external);
@@ -1326,6 +1385,7 @@
     if (path === "/session") return null;
     if (path === "/tags") return { tags: true };
     if (path === "/stats") return { stats: true };
+    if (path === "/inbox") return { inbox: true, tags: true };
     var m = /^\/item\/([^/?#]+)$/.exec(path);
     if (m) return { item: m[1], list: true, types: true };
     return { list: true, types: true };
@@ -1867,21 +1927,54 @@
     setVal("e-notes", item.notes);
     setVal("e-description", item.description);
     setVal("e-metadata", JSON.stringify(item.metadata || {}, null, 2));
-    renderTagPicker(item.tag_ids || []);
+    renderTagPicker(item.tag_ids || [], "e-tags");
     var editEl = document.getElementById("edit-modal");
     if (editEl) editEl.hidden = false;
+    // The picker draws tag ids but the write needs names, so the tag list has
+    // to be in the cache. On the tags page it already is; elsewhere it is
+    // fetched here and the picker is redrawn with the names.
+    if (!tagsLoaded) {
+      ensureTags().then(function () {
+        if (editing === item) renderTagPicker(item.tag_ids || [], "e-tags");
+      });
+    }
   }
 
-  function renderTagPicker(tagIds) {
-    var el = document.getElementById("e-tags");
+  // renderTagPicker draws the tag checkboxes into a container element. It is
+  // shared by the edit modal and the inbox cards, so the container is a
+  // parameter rather than a hardcoded id. The checkbox values are tag ids,
+  // which is what the API's tags-only PATCH expects.
+  //
+  // The item's current tags are drawn checked. Without this the picker always
+  // reads as empty, and saving the item (which sends the checked ids) would
+  // drop every tag the item had.
+  function renderTagPicker(tagIds, container) {
+    var el = typeof container === "string" ? document.getElementById(container) : container;
     if (!el) return;
     var html = "";
-    tagIds.forEach(function (id) {
+    (tagIds || []).forEach(function (id) {
       var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
-      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '">' +
+      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
         (name ? esc(name.name) : "?") + "</label>";
     });
     el.innerHTML = html || '<span class="muted">No tags</span>';
+  }
+
+  // tagNamesFromIds turns tag ids into the tag names the API expects.
+  //
+  // The API's `tags` field takes NAMES, not ids: the store looks a tag up by
+  // name and creates it when it is missing. Sending an id would create a new
+  // tag literally named after the UUID. The pickers work in ids (that is what
+  // identifies a tag on the wire), so every write has to translate on the way
+  // out.
+  //
+  // An id with no name in the tag list cannot be translated, so it is dropped
+  // rather than sent as a bogus name.
+  function tagNamesFromIds(ids) {
+    return (ids || []).map(function (id) {
+      var tag = (tagsList || []).filter(function (t) { return t.id === id; })[0];
+      return tag ? tag.name : null;
+    }).filter(function (name) { return !!name; });
   }
 
   function saveEdit() {
@@ -1896,10 +1989,22 @@
       rating: rating === "" ? null : parseInt(rating, 10),
       notes: val("e-notes"),
       description: val("e-description"),
-      tags: multi("e-tags"),
       metadata: metaText ? JSON.parse(metaText) : null
     };
-    API.patchItem(editing.id, body).then(function (res) {
+    // The picker works in tag ids, but the API's tags field takes names: the
+    // store looks a tag up by name and creates it when it is missing, so
+    // sending an id would create a tag named after the UUID.
+    //
+    // The tag list may not be in the cache yet (it is fetched when the modal
+    // opens, and the user can save before it lands), so the names are
+    // resolved after making sure it is loaded. Resolving them without it
+    // would drop the item's tags.
+    var ids = multi("e-tags");
+    ensureTags().then(function () {
+      body.tags = tagNamesFromIds(ids);
+      return API.patchItem(editing.id, body);
+    }).then(function (res) {
+      if (!res) return;
       if (!res.ok) { toast("Could not save item.", "error"); return; }
       adoptMutationToken(res);
       hide("edit-modal");
@@ -1945,6 +2050,41 @@
   }
 
   // ---- tags ----
+  // loadTags refreshes the cached tag list (tagsList) and resolves once it is
+  // in. tagsList is the cache the tag pickers read names from, and the pickers
+  // need NAMES to write with (the API's tags field takes names, not ids), so
+  // every page that can edit tags has to have it loaded.
+  //
+  // It resolves rather than rejects on failure: a missing tag list must not
+  // break the page, it only means the pickers cannot resolve names.
+  function loadTags() {
+    if (typeof API.listTags !== "function") return Promise.resolve(tagsList);
+    return API.listTags().then(function (res) {
+      if (res.ok && Array.isArray(res.data)) tagsList = res.data;
+      return tagsList;
+    }).catch(function () { return tagsList; });
+  }
+
+  // ensureTags resolves once the tag list is in the cache, loading it only if
+  // it is not there yet. Concurrent callers share one request, so opening the
+  // editor and saving straight away does not fire two list requests.
+  //
+  // A tag list that is already cached but empty is ambiguous: it can mean
+  // "there are no tags" or "it has not been loaded yet". The cache is only
+  // trusted after a load has completed, which tagsLoaded records.
+  var tagsLoaded = false;
+  var tagsPending = null;
+  function ensureTags() {
+    if (tagsLoaded) return Promise.resolve(tagsList);
+    if (tagsPending) return tagsPending;
+    tagsPending = loadTags().then(function (list) {
+      tagsLoaded = true;
+      tagsPending = null;
+      return list;
+    });
+    return tagsPending;
+  }
+
   // renderTags refreshes the cached tag list (tagsList) and redraws every place
   // tags appear. tagsList is the cache the edit modal's tag picker and the
   // rename dialog read names from, so it has to be updated here or a renamed or
@@ -1956,6 +2096,7 @@
     API.listTags().then(function (res) {
       if (!res.ok) { toast("Failed to load tags.", "error"); return; }
       tagsList = Array.isArray(res.data) ? res.data : [];
+      tagsLoaded = true;
 
       var el = document.getElementById("tags-body");
       if (el) {
@@ -1976,7 +2117,7 @@
 
       // Rebuild the editor's checkbox list so an open edit modal reflects the
       // new tag names (or a dropped tag) without the user reopening it.
-      if (editing) renderTagPicker(editing.tag_ids || []);
+      if (editing) renderTagPicker(editing.tag_ids || [], "e-tags");
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -2060,6 +2201,474 @@
         "</ul></section>";
       el.innerHTML = html;
     }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // ---- inbox ----
+  // The inbox is a queue of items waiting to be triaged: everything carrying
+  // the `inbox` tag, oldest first, so the queue drains in capture order.
+  //
+  // Membership is a tag, not a status. The item's status stays whatever it
+  // was; the `inbox` tag is the marker, and it is hidden from the picker so
+  // it cannot be removed by accident.
+  //
+  // Applying a card's tags writes the visible tags AND drops the `inbox` tag,
+  // so the item leaves the inbox for good rather than just for this pass.
+  // That is still one tags-only PATCH: the API takes a list of tag names, so
+  // the visible names and `inbox` go out together.
+  //
+  // Edits are written immediately (a tags-only PATCH), and the session keeps a
+  // client-side record of what it changed so the review panel can show the
+  // before/after and revert any of it.
+  var INBOX_TAG = "inbox";
+  var INBOX_PAGE_SIZE = 20;
+  // The undo list is bounded so a long session cannot grow it without limit.
+  var INBOX_HISTORY_MAX = 300;
+  // The queue of items still to be triaged, oldest first.
+  var inboxQueue = [];
+  // Items already triaged in this session, in the order they were handled.
+  var inboxDone = [];
+  // True while an inbox page request is in flight.
+  var inboxLoading = false;
+  // Changes made during this session: id -> {title, before, after}. The value
+  // is the tag-id list that was sent, so a revert can send the previous one.
+  var inboxChanges = {};
+  // The order the changed ids are listed in the review panel.
+  var inboxChangeOrder = [];
+  // The item currently being triaged, so a tag change can be attributed.
+  var inboxCurrent = null;
+  // Whether the review panel is open. The panel opens itself the first time
+  // a change lands, and the user can close it again; a later change does not
+  // drag it back open, so a pass is not interrupted by the panel appearing.
+  var inboxReviewOpen = false;
+
+  // inboxQuery is the query the inbox page loads with: only items carrying
+  // the `inbox` tag, oldest first.
+  function inboxQuery(extra) {
+    var q = {
+      tags: [INBOX_TAG],
+      sort: "created_at",
+      order: "asc",
+      limit: INBOX_PAGE_SIZE
+    };
+    Object.keys(extra || {}).forEach(function (k) { q[k] = extra[k]; });
+    return q;
+  }
+
+  // renderInbox loads the inbox queue. It is a no-op when the inbox page is
+  // not the one on screen.
+  function renderInbox() {
+    var el = document.getElementById("inbox-queue");
+    if (!el) return;
+    inboxLoading = true;
+    API.listItems(inboxQuery()).then(function (res) {
+      inboxLoading = false;
+      if (!res.ok) { toast("Failed to load the inbox.", "error"); return; }
+      var data = res.data || {};
+      var items = Array.isArray(data.items) ? data.items : [];
+      inboxQueue = items.slice();
+      inboxDone = [];
+      renderInboxQueue();
+      // The picker draws tag ids but the write needs names, so the tag list
+      // has to be in the cache. The cards are redrawn when it arrives, and
+      // the ticks the user has already made are carried over, so a late
+      // answer never undoes a choice.
+      if (!tagsLoaded) {
+        ensureTags().then(function () {
+          renderInboxQueue();
+        });
+      }
+    }).catch(function () {
+      inboxLoading = false;
+      toast("Network error.", "error");
+    }).then(function () {
+      // Reaches here on every settled path (success, the !res.ok early return,
+      // and the catch), once inboxLoading is back to false. Replays any refresh
+      // that had to wait out this request.
+      drainRefresh();
+    });
+  }
+
+  // renderInboxQueue redraws the queue container from inboxQueue and
+  // inboxDone. Cards that were handled are not shown again; the count of
+  // handled items is shown instead.
+  //
+  // The container is rebuilt from scratch, so the tag ticks the user has made
+  // are captured first and restored afterwards. Without that a redraw (a tag
+  // list arriving, a cross-tab reload) would silently undo their choices.
+  function renderInboxQueue() {
+    var el = document.getElementById("inbox-queue");
+    if (!el) return;
+    var ticked = captureInboxTicks();
+    var html = "";
+    inboxQueue.forEach(function (item) {
+      html += renderInboxCard(item);
+    });
+    if (!inboxQueue.length) {
+      html = inboxDone.length
+        ? '<p class="empty">Inbox cleared. ' + inboxDone.length + " item" +
+          (inboxDone.length === 1 ? "" : "s") + " triaged.</p>"
+        : '<p class="empty">Nothing in the inbox. Nice.</p>';
+    }
+    el.innerHTML = html;
+    initThumbnails();
+    mountInboxTagPickers();
+    restoreInboxTicks(ticked);
+    updateInboxReviewUI();
+  }
+
+  // renderInboxCard draws one queue card: the item's identity plus an inline
+  // tag editor that is always visible, so a tag change never needs a modal.
+  function renderInboxCard(item) {
+    var linkAttrs = cardLinkAttrs(item);
+    var media = item.thumbnail_url
+      ? '<div class="card-media"><div class="skeleton"></div>' +
+        (linkAttrs
+          ? '<a class="thumb-link"' + linkAttrs + '><img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy"></a>'
+          : '<img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy">') +
+        "</div>"
+      : "";
+    var title = linkAttrs
+      ? '<h3><a' + linkAttrs + '>' + esc(item.title) + "</a></h3>"
+      : "<h3>" + esc(item.title) + "</h3>";
+    return '<div class="item-card inbox-card" data-inbox-id="' + esc(item.id) + '">' +
+      media +
+      '<div class="card-body">' +
+      title +
+      '<div class="meta"><div class="row">' +
+      '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
+      '<span class="muted">' + esc(item.created_at) + '</span>' +
+      "</div></div>" +
+      (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : "") +
+      '<div class="inbox-tags">' +
+      '<span class="inbox-tags-label">Tags</span>' +
+      '<div class="tags-picker" id="inbox-tags-' + esc(item.id) + '" data-inbox-tags="' + esc(item.id) + '"></div>' +
+      // A tag that does not exist yet can be created and applied to this
+      // card without leaving the queue.
+      '<div class="inbox-new-tag">' +
+      '<input type="text" class="inbox-new-tag-input" data-inbox-new-tag="' + esc(item.id) + '" ' +
+      'placeholder="New tag…" aria-label="Add a new tag to this item" maxlength="40">' +
+      '<button class="btn btn-small" type="button" data-inbox-add-tag="' + esc(item.id) + '">Add</button>' +
+      "</div>" +
+      "</div>" +
+      '<div class="item-actions">' +
+      '<button class="btn btn-small" type="button" data-inbox-apply="' + esc(item.id) + '">Apply tags</button>' +
+      '<button class="btn btn-small" type="button" data-inbox-done="' + esc(item.id) + '">Done</button>' +
+      "</div>" +
+      "</div></div>";
+  }
+
+  // mountInboxTagPickers draws the tag checkboxes into every card that does
+  // not have them yet. It runs after the queue is rendered and again when the
+  // tag list arrives, so the labels are right.
+  function mountInboxTagPickers() {
+    inboxQueue.forEach(function (item) {
+      var container = document.getElementById("inbox-tags-" + item.id);
+      if (!container) return;
+      // Do not redraw a picker the user has already touched: the checkboxes
+      // carry their state only in the DOM.
+      if (container.getAttribute("data-mounted") === "1") return;
+      container.setAttribute("data-mounted", "1");
+      renderInboxTagPicker(item, container);
+    });
+  }
+
+  // captureInboxTicks records which tag checkboxes are ticked on every card,
+  // so a redraw (the tag list arriving, a cross-tab reload) can restore them
+  // instead of wiping the user's choices.
+  function captureInboxTicks() {
+    var out = {};
+    document.querySelectorAll("[data-inbox-tags]").forEach(function (container) {
+      var id = container.getAttribute("data-inbox-tags");
+      var ticked = Array.from(container.querySelectorAll("input:checked")).map(function (i) {
+        return i.value;
+      });
+      out[id] = ticked;
+    });
+    return out;
+  }
+
+  // restoreInboxTicks puts the captured ticks back after a redraw. A tag that
+  // is no longer on offer is dropped: the server would reject it anyway.
+  function restoreInboxTicks(ticked) {
+    if (!ticked) return;
+    Object.keys(ticked).forEach(function (id) {
+      var container = document.getElementById("inbox-tags-" + id);
+      if (!container) return;
+      var wanted = ticked[id];
+      container.querySelectorAll("input[type=checkbox]").forEach(function (input) {
+        input.checked = wanted.indexOf(input.value) !== -1;
+      });
+    });
+  }
+
+  // renderInboxTagPicker draws the tag editor for one card. Unlike the edit
+  // modal's picker — which only lists the tags the item already has, because
+  // the modal is for editing a known item — the inbox lists every known tag
+  // and checks the ones the item has. Tagging is the whole point of the
+  // inbox, so the tag to add has to be one click away rather than something
+  // the user has to create first.
+  //
+  // The `inbox` tag itself is never offered: it is the marker that puts the
+  // item in the queue, not a label for it. Showing it would let the user
+  // uncheck it by accident, and it is noise next to the tags they care about.
+  function renderInboxTagPicker(item, container) {
+    if (!container) return;
+    var current = item.tag_ids || [];
+    var html = "";
+    (tagsList || []).forEach(function (tag) {
+      if (tag.name === INBOX_TAG) return;
+      html += '<label class="chip"><input type="checkbox" value="' + esc(tag.id) + '"' +
+        (current.indexOf(tag.id) !== -1 ? " checked" : "") + ">" +
+        esc(tag.name) + "</label>";
+    });
+    // A tag the item has but that is not in the tag list (a stale cache) is
+    // still shown, so the editor never hides a tag the item already carries.
+    current.forEach(function (id) {
+      if ((tagsList || []).some(function (t) { return t.id === id; })) return;
+      var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
+      if (name && name.name === INBOX_TAG) return;
+      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
+        esc(name ? name.name : "?") + "</label>";
+    });
+    container.innerHTML = html || '<span class="muted">No tags yet</span>';
+  }
+
+  // applyInboxTags writes the tags currently checked on a card to the API as a
+  // tags-only PATCH. Nothing else on the item is touched: the server only
+  // sets the fields a PATCH body carries.
+  //
+  // The API takes tag NAMES, so the checked ids are translated on the way
+  // out. The change is recorded in names too, so a revert sends back the
+  // names the item had rather than ids the API would treat as new tags.
+  //
+  // The `inbox` tag is dropped from the write: applying a card's tags is
+  // what takes the item out of the inbox, and the marker is not one of the
+  // labels the user chose.
+  function applyInboxTags(id) {
+    var container = document.getElementById("inbox-tags-" + id);
+    if (!container) return;
+    var tagIds = Array.from(container.querySelectorAll("input:checked")).map(function (i) {
+      return i.value;
+    });
+    var item = inboxQueue.filter(function (i) { return i.id === id; })[0];
+    if (!item) return;
+    // The item's current tags as names. The API returns both, and the names
+    // are what a write has to carry.
+    var before = (item.tags || []).slice();
+    // The names can only be resolved once the tag list is in the cache, so
+    // the write waits for it. Resolving them without it would drop the item's
+    // tags.
+    ensureTags().then(function () {
+      var after = tagNamesFromIds(tagIds).filter(function (name) {
+        return name !== INBOX_TAG;
+      });
+      // Nothing changed: do not write, just move on.
+      if (before.length === after.length && before.every(function (t, i) { return t === after[i]; })) {
+        advanceInbox(id);
+        return null;
+      }
+      return API.patchItem(id, { tags: after }).then(function (res) {
+        if (!res.ok) { toast("Could not update tags.", "error"); return; }
+        adoptMutationToken(res);
+        // Keep the local copy in step with what was written, so the card's
+        // picker and the review entry agree with the server.
+        item.tags = after.slice();
+        item.tag_ids = tagIds.slice();
+        recordInboxChange(id, item.title, before, after);
+        advanceInbox(id);
+      });
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // recordInboxChange remembers what a pass changed so the review panel can
+  // show it and revert it.
+  function recordInboxChange(id, title, before, after) {
+    if (!inboxChanges[id]) inboxChangeOrder.push(id);
+    inboxChanges[id] = { id: id, title: title || id, before: before, after: after };
+    // Cap the history: the oldest entries are dropped once the cap is hit.
+    while (inboxChangeOrder.length > INBOX_HISTORY_MAX) {
+      var dropped = inboxChangeOrder.shift();
+      delete inboxChanges[dropped];
+    }
+    // The panel opens itself the first time a change lands, so the user sees
+    // that the pass is being recorded. After that it stays where the user
+    // put it.
+    inboxReviewOpen = true;
+    updateInboxReviewUI();
+  }
+
+  // advanceInbox takes a card out of the queue and moves the focus to the
+  // next one. This is the "swipe": the card is done, so the queue shortens.
+  function advanceInbox(id) {
+    var idx = -1;
+    for (var i = 0; i < inboxQueue.length; i++) {
+      if (inboxQueue[i].id === id) { idx = i; break; }
+    }
+    if (idx === -1) return;
+    var item = inboxQueue.splice(idx, 1)[0];
+    inboxDone.push(item.id);
+    renderInboxQueue();
+    focusInboxNext();
+  }
+
+  // doneInbox handles the "Done" button: the item's tags are already right,
+  // so nothing needs writing except the removal of the `inbox` marker, which
+  // is what takes the item out of the queue for good.
+  function doneInbox(id) {
+    var item = inboxQueue.filter(function (i) { return i.id === id; })[0];
+    if (!item) return;
+    var before = (item.tags || []).slice();
+    var after = before.filter(function (name) { return name !== INBOX_TAG; });
+    // Nothing to strip: the card simply leaves the queue.
+    if (before.length === after.length) {
+      advanceInbox(id);
+      return;
+    }
+    API.patchItem(id, { tags: after }).then(function (res) {
+      if (!res.ok) { toast("Could not update the item.", "error"); return; }
+      adoptMutationToken(res);
+      item.tags = after.slice();
+      recordInboxChange(id, item.title, before, after);
+      advanceInbox(id);
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // focusInboxNext moves the keyboard focus to the next card's tag picker, so
+  // the pass can be done without reaching for the mouse.
+  function focusInboxNext() {
+    var el = document.getElementById("inbox-queue");
+    if (!el) return;
+    var next = el.querySelector(".inbox-card");
+    if (!next) return;
+    var picker = next.querySelector(".tags-picker .chip");
+    if (picker && picker.focus) picker.focus();
+  }
+
+  // revertInboxChange sends the tag list a card had before the session
+  // changed it, undoing the change. The recorded list holds tag names, which
+  // is what the API takes.
+  function revertInboxChange(id) {
+    var change = inboxChanges[id];
+    if (!change) return;
+    API.patchItem(id, { tags: change.before }).then(function (res) {
+      if (!res.ok) { toast("Could not revert.", "error"); return; }
+      adoptMutationToken(res);
+      // The change is now undone, so it leaves the review list.
+      var idx = inboxChangeOrder.indexOf(id);
+      if (idx !== -1) inboxChangeOrder.splice(idx, 1);
+      delete inboxChanges[id];
+      // Bring the card back into the queue with its old tags.
+      var item = inboxQueue.filter(function (i) { return i.id === id; })[0];
+      if (!item) {
+        item = { id: id, title: change.title, tags: change.before.slice(), tag_ids: [] };
+        inboxQueue.unshift(item);
+      } else {
+        item.tags = change.before.slice();
+        item.tag_ids = tagIdsForNames(change.before);
+      }
+      renderInboxQueue();
+      updateInboxReviewUI();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // tagIdsForNames turns tag names back into the ids the pickers use.
+  function tagIdsForNames(names) {
+    return (names || []).map(function (name) {
+      var tag = (tagsList || []).filter(function (t) { return t.name === name; })[0];
+      return tag ? tag.id : null;
+    }).filter(function (id) { return !!id; });
+  }
+
+  // addInboxTag creates a tag that does not exist yet and checks it on the
+  // card it was typed on. The tag is created through the tags API, so it
+  // becomes available on every other card too.
+  //
+  // The card is not written yet: the tag is only ticked. The user still
+  // presses "Apply tags" to save the card, which keeps the flow to one
+  // deliberate write per card.
+  function addInboxTag(id) {
+    var input = document.querySelector('[data-inbox-new-tag="' + id + '"]');
+    if (!input) return;
+    var name = (input.value || "").trim().toLowerCase();
+    if (!name) { toast("Type a tag name first.", "error"); return; }
+    if (name === INBOX_TAG) {
+      toast('"inbox" is the queue marker, not a label.', "error");
+      return;
+    }
+    // The tags API rejects an empty name and names over 40 characters; the
+    // same rule is applied here so the error is immediate.
+    if (name.length > 40) { toast("Tag names must be at most 40 characters.", "error"); return; }
+
+    var existing = (tagsList || []).filter(function (t) { return t.name === name; })[0];
+    if (existing) {
+      // The tag already exists: just tick it on this card.
+      tickInboxTag(id, existing.id);
+      input.value = "";
+      return;
+    }
+    if (typeof API.createTag !== "function") return;
+    API.createTag(name).then(function (res) {
+      if (!res.ok) { toast("Could not create the tag.", "error"); return; }
+      adoptMutationToken(res);
+      // Add it to the cache so every card's picker offers it from now on.
+      var tag = res.data || { id: "", name: name };
+      if (tag.id) tagsList = tagsList.concat([tag]);
+      tickInboxTag(id, tag.id);
+      input.value = "";
+      toast('Added "' + name + '".', "success");
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // tickInboxTag checks a tag on one card's picker, without writing it.
+  function tickInboxTag(id, tagId) {
+    if (!tagId) return;
+    var container = document.getElementById("inbox-tags-" + id);
+    if (!container) return;
+    var input = container.querySelector('input[type=checkbox][value="' + tagId + '"]');
+    if (input) { input.checked = true; return; }
+    // The tag is not in the picker yet (it was just created), so add it.
+    var tag = (tagsList || []).filter(function (t) { return t.id === tagId; })[0];
+    container.insertAdjacentHTML("beforeend",
+      '<label class="chip"><input type="checkbox" value="' + esc(tagId) + '" checked>' +
+      esc(tag ? tag.name : tagId) + "</label>");
+  }
+
+  // updateInboxReviewUI refreshes the review panel and the toggle that opens
+  // it. The panel is only shown when something changed.
+  function updateInboxReviewUI() {
+    var toggle = document.getElementById("inbox-review-toggle");
+    var count = document.getElementById("inbox-review-count");
+    var panel = document.getElementById("inbox-review");
+    var list = document.getElementById("inbox-review-list");
+    var n = inboxChangeOrder.length;
+    if (toggle) toggle.hidden = n === 0;
+    if (count) count.textContent = String(n);
+    if (!panel || !list) return;
+    if (n === 0) {
+      // Nothing to review: the panel closes and stays closed until the next
+      // change reopens it.
+      inboxReviewOpen = false;
+      panel.hidden = true;
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+      list.innerHTML = "";
+      return;
+    }
+    var html = "";
+    inboxChangeOrder.forEach(function (id) {
+      var change = inboxChanges[id];
+      if (!change) return;
+      html += '<li class="inbox-review-item">' +
+        '<div class="inbox-review-title">' + esc(change.title) + "</div>" +
+        '<div class="inbox-review-change"><span class="muted">' + esc((change.before || []).join(", ") || "no tags") +
+        '</span><span aria-hidden="true"> → </span><span>' + esc((change.after || []).join(", ") || "no tags") + "</span></div>" +
+        '<button class="btn btn-small" type="button" data-inbox-revert="' + esc(id) + '">Revert</button>' +
+        "</li>";
+    });
+    list.innerHTML = html;
+    // The panel follows its own open state, so closing it sticks until the
+    // user opens it again.
+    panel.hidden = !inboxReviewOpen;
+    if (toggle) toggle.setAttribute("aria-expanded", String(inboxReviewOpen));
   }
 
   // ---- session ----

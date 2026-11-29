@@ -1054,6 +1054,161 @@ select[multiple] {
   flex-wrap: wrap;
 }
 
+/* ----------------------- inbox --------------------------- */
+.inbox-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.inbox-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.inbox-sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+}
+
+/* The queue is a single column: one card at a time, so the next item is
+   always the one below. */
+.inbox-queue {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.inbox-card {
+  border-color: var(--border);
+}
+
+.inbox-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.inbox-tags-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* In the inbox the tag checkboxes are always visible: the editor is inline,
+   not behind a hover like it is in the edit modal. */
+.inbox-tags .tags-picker .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+
+.inbox-tags .tags-picker .chip input {
+  display: inline;
+  accent-color: var(--primary);
+}
+
+/* A tag that does not exist yet can be created and ticked on the card it was
+   typed on, without leaving the queue. */
+.inbox-new-tag {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.inbox-new-tag-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.35rem 0.55rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.inbox-new-tag-input::placeholder {
+  color: var(--muted);
+}
+
+.inbox-new-tag-input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.inbox-review {
+  margin-top: 1.5rem;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.inbox-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.inbox-review-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.inbox-review-list {
+  list-style: none;
+  margin: 0.85rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.inbox-review-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.7rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.inbox-review-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.inbox-review-change {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  min-width: 0;
+}
+
+.inbox-review-item .btn {
+  margin-left: auto;
+}
+
 /* ----------------------- item detail -------------------- */
 .item-view {
   display: flex;

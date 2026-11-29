@@ -116,6 +116,8 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, "tags")
 	case "/stats":
 		h.render(w, r, "stats")
+	case "/inbox":
+		h.render(w, r, "inbox")
 	case "/session":
 		h.render(w, r, "session")
 	default:
@@ -130,6 +132,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string) {
 		"item":    "Item",
 		"tags":    "Tags",
 		"stats":   "Stats",
+		"inbox":   "Inbox",
 		"session": "Sign in",
 	}
 	data := map[string]any{

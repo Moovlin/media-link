@@ -1,0 +1,35 @@
+{{define "inbox"}}
+{{template "shellHead" .}}
+
+<section class="toolbar">
+  <div class="inbox-head">
+    <div>
+      <h1 class="inbox-title">Inbox</h1>
+      <p class="muted inbox-sub">Items tagged “inbox”, oldest first. Tag each one to send it on.</p>
+    </div>
+    <div class="actions">
+      <button id="inbox-review-toggle" class="btn" type="button"
+              aria-expanded="false" aria-controls="inbox-review" hidden>
+        Review <span id="inbox-review-count" class="filter-count">0</span> changes
+      </button>
+    </div>
+  </div>
+</section>
+
+<section class="list-section">
+  <div id="inbox-queue" class="items inbox-queue">
+    <p class="loading"><em>Loading inbox…</em></p>
+  </div>
+</section>
+
+<!-- Review panel: what changed during this pass, and how to revert it. -->
+<section id="inbox-review" class="inbox-review" aria-label="Changes in this session" hidden>
+  <div class="inbox-review-head">
+    <h2>Changes in this session</h2>
+    <button type="button" class="icon-btn" data-close="inbox-review" aria-label="Close" aria-hidden="true">×</button>
+  </div>
+  <ul id="inbox-review-list" class="inbox-review-list"></ul>
+</section>
+
+{{template "shellFoot" .}}
+{{end}}
