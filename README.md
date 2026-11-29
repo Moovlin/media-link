@@ -9,7 +9,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
-- Cross-tab sync: open tabs poll a change token and refresh themselves when another tab writes
+- Cross-tab sync: open tabs poll a change token and refresh themselves when another tab writes, animating the difference instead of redrawing the whole list
 - API tokens with hashed storage and a CLI for create/list/revoke
 - API tokens, native OIDC/passkey sign-in (Pocket ID) and trusted reverse-proxy header auth; Cloudflare Tunnel ready
 - SQLite (pure Go driver) or Postgres (pgx), embedded migrations applied on startup
@@ -159,6 +159,14 @@ so an edit made in one tab appears in the others without a manual reload. There 
 push channel: no SSE, no WebSocket. The token is deliberately global (per-user
 attribution is out of scope), which is the right behavior for a self-hosted library
 where every open tab belongs to someone who wants to see the change.
+
+A change that arrives from another tab is diffed against the list on screen rather than
+redrawn. Cards that appeared fade and slide in, cards that changed pulse once, cards
+that were deleted fade out, and cards that did not change keep their DOM node — so
+they do not flicker, lose their hover state or restart their thumbnail fade. Changes
+made in the tab you are working in are not animated: they already have their own
+feedback in the form and a toast, and a second animation on top of that is noise.
+The animation respects `prefers-reduced-motion`.
 
 Every successful mutation also returns the token of the state it wrote, in an
 `X-Change-Token` response header:

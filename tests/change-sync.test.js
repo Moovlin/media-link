@@ -597,6 +597,168 @@ test("signing out stops the poller", async function () {
   assert.strictEqual(env.w.__list, before, "a late answer cannot refresh a signed-out page");
 });
 
+// ---- list diffing: only the difference animates on an external change ----
+
+// 13. A new id in the other tab gets a card that animates in.
+test("a card added in another tab enters with an animation", async function () {
+  const env = bootSync({ items: [item("a")] });
+  await settle(2);
+  assert.strictEqual(env.w.document.querySelectorAll("#items .item-card").length, 1,
+    "one card to start");
+
+  env.server.items.push(item("b", { title: "From the other tab" }));
+  env.change();
+  env.tick();
+  await settle(2);
+
+  const cards = env.w.document.querySelectorAll("#items .item-card");
+  assert.strictEqual(cards.length, 2, "the new card was added");
+  const added = env.w.document.querySelector('#items [data-card-id="b"]');
+  assert.ok(added, "the new card is present");
+  assert.ok(added.classList.contains("card-enter"), "the new card animates in");
+  assert.ok(added.textContent.indexOf("From the other tab") !== -1, "and shows its content");
+});
+
+// 14. A deleted card keeps its node through the fade, then leaves the DOM.
+test("a card deleted in another tab exits before it is removed", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+  const before = env.w.document.querySelector('#items [data-card-id="b"]');
+  assert.ok(before, "the card is on screen");
+
+  env.server.items = env.server.items.filter(function (i) { return i.id !== "b"; });
+  env.change();
+  env.tick();
+  await settle(2);
+
+  const exiting = env.w.document.querySelector('#items [data-card-id="b"]');
+  assert.ok(exiting, "the card stays in the DOM while it animates out");
+  assert.strictEqual(exiting, before, "the same node is animated out");
+  assert.ok(exiting.classList.contains("card-exit"), "the exit animation is applied");
+
+  // jsdom runs window.setTimeout against real time; CARD_EXIT_MS is 280ms.
+  await new Promise(function (resolve) { setTimeout(resolve, 350); });
+  assert.strictEqual(env.w.document.querySelector('#items [data-card-id="b"]'), null,
+    "the card is gone once the exit animation finished");
+});
+
+// 15. The no-flicker guarantee: unchanged cards are never replaced.
+test("an unchanged card keeps its DOM node across an external change", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+  const doc = env.w.document;
+  const a = doc.querySelector('#items [data-card-id="a"]');
+  const b = doc.querySelector('#items [data-card-id="b"]');
+  const firstChild = doc.getElementById("items").firstElementChild;
+
+  env.server.items.push(item("c"));
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.strictEqual(doc.querySelector('#items [data-card-id="a"]'), a, "card a was not replaced");
+  assert.strictEqual(doc.querySelector('#items [data-card-id="b"]'), b, "card b was not replaced");
+  assert.strictEqual(doc.getElementById("items").firstElementChild, firstChild, "and kept its position");
+  assert.ok(!a.classList.contains("card-enter") && !a.classList.contains("card-pulse"),
+    "an unchanged card does not animate");
+});
+
+// 16. Changed content swaps into the kept node and pulses once.
+test("a card changed in another tab pulses and shows the new content", async function () {
+  const env = bootSync({ items: [item("a", { title: "Old title" })] });
+  await settle(2);
+  const card = env.w.document.querySelector('#items [data-card-id="a"]');
+  assert.ok(card.textContent.indexOf("Old title") !== -1, "starts with the old title");
+
+  env.server.items[0].title = "New title from elsewhere";
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.strictEqual(env.w.document.querySelector('#items [data-card-id="a"]'), card,
+    "the card node is kept");
+  assert.ok(card.classList.contains("card-pulse"), "the changed card pulses");
+  assert.ok(card.textContent.indexOf("New title from elsewhere") !== -1, "the new title is shown");
+});
+
+// 17. This tab's own write keeps its existing feedback and gains no animation.
+test("a card created in this tab does not animate", async function () {
+  const env = bootSync({ items: [item("a")] });
+  await settle(2);
+  await createThroughForm(env);
+
+  const cards = env.w.document.querySelectorAll("#items .item-card");
+  assert.strictEqual(cards.length, 2, "the new card was rendered");
+  for (let i = 0; i < cards.length; i++) {
+    assert.ok(!cards[i].classList.contains("card-enter"), "no enter animation on card " + i);
+    assert.ok(!cards[i].classList.contains("card-exit"), "no exit animation on card " + i);
+    assert.ok(!cards[i].classList.contains("card-pulse"), "no pulse on card " + i);
+  }
+});
+
+// 18. The diff matches cards by id, so the identity has to be on the card.
+test("cards carry their item id and a content signature", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+  const cards = env.w.document.querySelectorAll("#items .item-card");
+  assert.strictEqual(cards.length, 2, "both cards rendered");
+  assert.strictEqual(cards[0].getAttribute("data-card-id"), "a", "the first card exposes its id");
+  assert.strictEqual(cards[1].getAttribute("data-card-id"), "b", "the second card exposes its id");
+  assert.ok(cards[0].getAttribute("data-card-signature"), "and a content signature to diff");
+});
+
+// 19. The last deletion ends on the empty-state message, but the cards must
+// still be allowed to finish their exit animation first.
+test("an empty result keeps the exiting cards until their animation ends", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+
+  env.server.items = [];
+  env.change();
+  env.tick();
+  await settle(2);
+
+  const list = env.w.document.getElementById("items");
+  assert.ok(list.querySelector("p.empty"), "the empty-state message is shown");
+  assert.strictEqual(list.querySelectorAll(".item-card.card-exit").length, 2,
+    "both cards are still in the DOM, animating out");
+
+  await new Promise(function (resolve) { setTimeout(resolve, 350); });
+  assert.strictEqual(list.querySelectorAll(".item-card").length, 0, "then they are removed");
+});
+
+
+// 20. A card that leaves and comes back before its exit timer fires must
+//     survive: the timer that was scheduled to remove it has to be cancelled,
+//     or the card would be deleted from under the user a moment after it
+//     reappeared.
+test("a restored card is not removed by a stale exit timer", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+
+  // The first poll sees "b" deleted elsewhere, so it starts leaving.
+  env.server.items = env.server.items.filter(function (i) { return i.id !== "b"; });
+  env.change();
+  env.tick();
+  await settle(2);
+  assert.ok(env.w.document.querySelector('#items [data-card-id="b"]'), "the card starts leaving");
+
+  // The next poll lands before the exit animation has finished, and by then
+  // "b" is back in the list.
+  env.server.items.push(item("b"));
+  env.change();
+  env.tick();
+  await settle(2);
+
+  // The pending removal would fire by now, so the card is still there only
+  // because the timer was cancelled.
+  await new Promise(function (resolve) { setTimeout(resolve, 400); });
+  assert.ok(env.w.document.querySelector('#items [data-card-id="b"]'),
+    "the restored card survived the stale exit timer");
+  assert.ok(!env.w.document.querySelector('#items [data-card-id="b"]').classList.contains("card-exit"),
+    "and it is no longer animating out");
+});
+
 (async function () {
   console.log("cross-tab change sync behavioral tests:");
   for (const [name, fn] of tests) {

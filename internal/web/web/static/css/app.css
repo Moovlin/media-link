@@ -1522,6 +1522,70 @@ select[multiple] {
   }
 }
 
+/* ----------------------- cross-tab diff animations ------------------
+   When a change arrives from another tab the list is diffed instead of
+   rebuilt: cards that did not change keep their DOM node, cards that are new
+   fade in, cards that changed pulse, and cards that were deleted fade out
+   before they are removed.
+
+   These classes are only ever applied on the external-change path, so the
+   user's own actions keep their existing feedback (modal, toast) and do not
+   gain a second animation on top of it. */
+.item-card.card-enter {
+  animation: card-enter var(--t-slow) var(--ease-out) both;
+}
+
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(0.6rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* The exit animation runs on the card that is leaving. It fades out and
+   collapses to zero height so the cards below slide up into its place
+   instead of jumping when it is removed from the flow. */
+.item-card.card-exit {
+  animation: card-exit var(--t-slow) var(--ease-out) both;
+  pointer-events: none;
+}
+
+@keyframes card-exit {
+  from {
+    opacity: 1;
+    transform: none;
+    max-height: 40rem;
+    margin-bottom: 1rem;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-0.4rem);
+    max-height: 0;
+    margin-bottom: 0;
+  }
+}
+
+/* A card whose content changed in the other tab pulses once in the accent
+   colour, so the eye lands on it without the card being moved. */
+.item-card.card-pulse {
+  animation: card-pulse var(--t-slow) var(--ease) both;
+}
+
+@keyframes card-pulse {
+  from {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 1px var(--primary), var(--shadow);
+  }
+  to {
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+}
+
 /* ----------------------- reduced motion ------------------ */
 @media (prefers-reduced-motion: reduce) {
   *,

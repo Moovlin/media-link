@@ -971,7 +971,11 @@
   // the list; without it the page is appended, which is how the next page
   // joins the items already on screen. It returns false when a request was
   // already in flight, so the caller can undo any state it changed.
-  function renderList(reset) {
+  // external marks a reload caused by another tab: when there are cards on
+  // screen the new page is diffed in place so unchanged cards keep their node
+  // and only the actual difference animates. The first load has nothing to
+  // diff against, and pagination always appends as before.
+  function renderList(reset, external) {
     var el = document.getElementById("items");
     if (!el) return false;
     if (listLoading) return false;
@@ -1001,6 +1005,10 @@
         var holder = document.createElement("div");
         holder.innerHTML = html;
         while (holder.firstChild) el.appendChild(holder.firstChild);
+      } else if (external && el.querySelector(".item-card")) {
+        // itemsById was cleared and refilled just above, so it now holds the
+        // NEW page; the old cards carry their old signatures as attributes.
+        diffRender(el, items);
       } else {
         el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
       }
@@ -1042,7 +1050,178 @@
     return true;
   }
 
-  // ---- refresh funnel ----
+  // ---- list diffing (cross-tab changes) ----
+  // A change made in another tab has to reach this one. The naive way — throw
+  // the list away and rebuild it — makes every card blink out and back in, so
+  // instead the new page is diffed against the cards that are on screen:
+  //
+  //   - a card whose id is new enters with a fade-and-slide,
+  //   - a card whose id is gone exits with a fade before it is removed,
+  //   - a card whose content changed pulses,
+  //   - a card that did not change keeps its DOM node, so it does not flicker,
+  //     lose its hover state or restart its thumbnail fade.
+  //
+  // The diff only runs on the external-change path. The tab's own writes keep
+  // their existing feedback (modal, toast) and do not gain a second animation.
+  var CARD_EXIT_MS = 280; // must match --t-slow in app.css
+
+  // renderedCards returns the cards currently on screen, keyed by item id.
+  function renderedCards(el) {
+    var out = {};
+    var cards = el.querySelectorAll(".item-card");
+    for (var i = 0; i < cards.length; i++) {
+      var id = cards[i].getAttribute("data-card-id");
+      if (id) out[id] = cards[i];
+    }
+    return out;
+  }
+
+  // itemSignature is the set of item fields that are visible on a card. It
+  // decides whether a card counts as changed, so it must cover everything
+  // renderCard draws: title, url, status, rating, tags, dates, description,
+  // thumbnail and the media type (which the badge colours by).
+  function itemSignature(item) {
+    if (!item) return "";
+    return [
+      item.title || "",
+      item.url || "",
+      item.status || "",
+      item.rating === null || item.rating === undefined ? "" : String(item.rating),
+      item.media_type || "",
+      item.thumbnail_url || "",
+      item.description || "",
+      item.created_at || "",
+      item.updated_at || "",
+      (item.tags || []).join(",")
+    ].join("\u0001");
+  }
+
+  // updateCardBody swaps the contents of a card that changed in another tab.
+  // The card node itself is kept, so the pulse animates on the card the user
+  // was already looking at instead of a replacement appearing in its place.
+  function updateCardBody(card, node) {
+    var media = card.querySelector(".card-media");
+    var newMedia = node.querySelector(".card-media");
+    if (media && newMedia) media.replaceWith(newMedia);
+    else if (media) media.remove();
+    else if (newMedia) card.insertBefore(newMedia, card.firstChild);
+
+    var body = card.querySelector(".card-body");
+    var newBody = node.querySelector(".card-body");
+    if (body && newBody) body.replaceWith(newBody);
+  }
+
+  // The stars inside a card have their own .empty span, so only a direct child
+  // of the list can be the list's empty-state message.
+  function listMessage(el) {
+    for (var i = 0; i < el.children.length; i++) {
+      if (el.children[i].classList.contains("empty")) return el.children[i];
+    }
+    return null;
+  }
+
+  // diffRender replaces the contents of the list with the new page, animating
+  // the difference. It is the external-change counterpart of the plain
+  // innerHTML swap in renderList.
+  //
+  // The DOM is edited in place rather than replaced wholesale: cards that
+  // leave are marked for exit and taken out once their animation has run, so
+  // the cards below them slide up into the gap instead of jumping. That only
+  // works if the leaving cards are never destroyed by an innerHTML swap, so
+  // this function never assigns to el.innerHTML.
+  function diffRender(el, items) {
+    var old = renderedCards(el);
+
+    // Build the new page in a detached holder, so the live DOM is untouched
+    // until the whole page is ready.
+    var holder = document.createElement("div");
+    holder.innerHTML = items.map(function (item) { return renderCard(item); }).join("");
+    var nodes = holder.querySelectorAll(".item-card");
+
+    // The empty-state message is not a card, so it is handled separately: if
+    // the new page is empty the list shows the message and every card leaves.
+    if (!nodes.length) {
+      // Reuse or create the message in place. An innerHTML swap here would also
+      // destroy the cards that are still fading out, cutting their exit short.
+      var emptyMessage = listMessage(el);
+      if (!emptyMessage) {
+        emptyMessage = document.createElement("p");
+        emptyMessage.className = "empty";
+        el.insertBefore(emptyMessage, el.firstChild);
+      }
+      emptyMessage.textContent = state.q
+        ? "No items match that search."
+        : "No items yet. Create your first one!";
+      Object.keys(old).forEach(function (id) { exitCard(el, old[id]); });
+      return;
+    }
+
+    // The message from a previous empty state is replaced by the new cards.
+    var message = listMessage(el);
+    if (message) message.remove();
+
+    var kept = {};
+    var cursor = null; // the last card placed in the new order
+
+    // Walk the new page in order and put each card in its place. Cards that
+    // did not change keep their node; cards that changed have their contents
+    // swapped in place and pulse; cards that are new are built from the
+    // detached holder and enter.
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var id = node.getAttribute("data-card-id");
+      var existing = old[id];
+      var card = existing;
+      if (existing) {
+        kept[id] = true;
+        // An earlier poll may have started this card leaving and a later one
+        // brought it back before the timer fired: cancel that removal.
+        if (existing.__exitTimer) {
+          window.clearTimeout(existing.__exitTimer);
+          existing.__exitTimer = null;
+          existing.classList.remove("card-exit");
+        }
+        // The card still carries the OLD signature while itemsById was
+        // refilled with the NEW page before the diff, so this is old vs new.
+        var changed = existing.getAttribute("data-card-signature") !== itemSignature(itemsById[id]);
+        if (changed) {
+          updateCardBody(existing, node);
+          existing.classList.add("card-pulse");
+          // The signature is refreshed so a second external change to the same
+          // item is recognised as a change again.
+          existing.setAttribute("data-card-signature", itemSignature(itemsById[id]));
+        }
+      } else {
+        card = node;
+        node.classList.add("card-enter");
+      }
+      // Insert after the previous card, not before a fixed anchor: putting
+      // every card before the old first one reverses the list. Cards that are
+      // leaving stay in the DOM for now and are simply pushed aside.
+      el.insertBefore(card, cursor ? cursor.nextSibling : el.firstChild);
+      cursor = card;
+    }
+
+    // Everything that is left on screen is no longer in the list: it was
+    // deleted in the other tab, or it fell out of the current filter.
+    Object.keys(old).forEach(function (id) {
+      if (kept[id]) return;
+      exitCard(el, old[id]);
+    });
+  }
+
+  // exitCard marks a card for the exit animation and removes it once the
+  // animation has run. The card stays in the DOM in the meantime, so it fades
+  // out in place and the cards below it slide up into the gap.
+  function exitCard(el, card) {
+    if (!card || card.classList.contains("card-exit")) return;
+    card.classList.add("card-exit");
+    card.__exitTimer = window.setTimeout(function () {
+      card.__exitTimer = null;
+      if (card.parentNode) card.parentNode.removeChild(card);
+    }, CARD_EXIT_MS);
+  }
+
   // refresh() is the single place every mutation declares what it changed,
   // instead of hand-listing its own reload calls. Scopes:
   //   list  — the item list (renderList, always a reset so cards are replaced,
@@ -1053,6 +1232,8 @@
   //           tag chips on the list cards
   //   types — media type selects + the type bar (loadMediaTypes)
   //   stats — the stats page (renderStats)
+  // external is not a scope but a flag: only a change from another tab carries
+  // it, so only that path diffs the list instead of replacing it wholesale.
   // Each scope is a no-op when its target element is not in the DOM, because
   // the renderers bail out on a missing container, so a mutation can request a
   // broad scope safely regardless of the page the user is on.
@@ -1077,7 +1258,9 @@
     // are drawn from each item's tag names, which the server keeps current), so
     // the tags scope refreshes the table/picker AND asks for a list reload.
     if (scope.tags) renderTags();
-    if (scope.list || scope.tags) renderList();
+    // Pass undefined, not false: a refresh is always a reset so pagination
+    // starts over at page one. The flag only selects the diff path.
+    if (scope.list || scope.tags) renderList(undefined, !!scope.external);
     if (scope.types) loadMediaTypes();
     if (scope.stats) renderStats();
   }
@@ -1098,6 +1281,11 @@
   function mergeScope(base, add) {
     var out = base || {};
     Object.keys(add).forEach(function (key) { out[key] = add[key]; });
+    // Once any refresh in the batch came from another tab the whole batch
+    // stays external: diffing is the careful path, so an extra animation is
+    // harmless, whereas rebuilding would flicker for that first change.
+    // Normalise here so local mutations never leave an undefined flag behind.
+    out.external = !!(out.external || add.external);
     return out;
   }
 
@@ -1187,7 +1375,12 @@
         return;
       }
       var scope = visibleScope();
-      if (scope) refresh(scope);
+      if (scope) {
+        // Only a genuinely foreign change gets here: this tab's own write
+        // either adopted the exact token above or was swallowed once.
+        scope.external = true;
+        refresh(scope);
+      }
     }).catch(function () {
       pollInFlight = false;
       /* network error: keep the baseline, retry on the next tick */
@@ -1340,7 +1533,11 @@
       '<button class="btn btn-small" data-action="details" data-id="' + esc(item.id) + '">Details</button>' +
       "</div>"
     ];
-    return '<div class="item-card">' + media +
+    // The identity and signature live on the card so a later cross-tab poll can
+    // match it to the new data without rebuilding the node the user is looking
+    // at. itemSignature is hoisted from the diff section below.
+    return '<div class="item-card" data-card-id="' + esc(item.id) +
+      '" data-card-signature="' + esc(itemSignature(item)) + '">' + media +
       '<div class="card-body">' + parts.filter(Boolean).join("") + "</div></div>";
   }
 
