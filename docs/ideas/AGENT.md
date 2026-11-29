@@ -6,7 +6,7 @@ open questions that need a decision, and a rough size.
 
 - `README.md` — index of every idea, plus the ordering and dependency notes.
 - `short-term/` — full specs. Inbox feed, tag auto-suggestion, auto-tag on
-  create, random item by filter.
+  create, random item by filter, token sessions showing as signed out.
 - `medium-term/` — condensed. In-app watch queue, RSS feed scraping, YouTube
   monitoring, notifications, private feed scraping.
 - `long-term/` — condensed. iOS app/widget/share sheet, Home Assistant

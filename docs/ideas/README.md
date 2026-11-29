@@ -11,6 +11,7 @@ separate file with its own goal, shape, open questions and rough size.
 | Tag auto-suggestion in the UI | 2–3 days | [short-term/tag-auto-suggestion.md](short-term/tag-auto-suggestion.md) |
 | Auto-tag on create | 1–2 days | [short-term/auto-tag-on-create.md](short-term/auto-tag-on-create.md) |
 | Random item based on filters | 1–2 days | [short-term/random-item.md](short-term/random-item.md) |
+| Token sessions show as signed out | a few hours | [short-term/token-session-signed-out.md](short-term/token-session-signed-out.md) |
 
 ## Medium term
 
@@ -31,7 +32,7 @@ separate file with its own goal, shape, open questions and rough size.
 
 ## Ordering and dependencies
 
-The four short-term ideas are independent except for one dependency:
+The five short-term ideas are independent except for one dependency:
 
 - **Auto-tag on create reuses the similarity signal from tag auto-suggestion.**
   Building auto-suggestion first is therefore the cheaper path; the reverse
@@ -44,6 +45,10 @@ A sensible sequence is **auto-suggestion → auto-tag → random item → inbox
 feed**: roughly 7–12 days of work. That leaves the more speculative parts (a
 dedicated inbox flag, staged rather than immediate edits) until there is real
 usage to inform them.
+
+**Token sessions show as signed out** is independent of all of them and
+should be done first regardless: it is a few hours, and until it is fixed a
+token user sees the wrong header on every page.
 
 ## Conventions used in these files
 
