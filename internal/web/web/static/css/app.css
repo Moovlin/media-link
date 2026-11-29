@@ -969,6 +969,39 @@ select[multiple] {
   color: var(--primary);
 }
 
+/* A title with no URL opens the editor, so it is a button that must look
+   like the link it replaces. */
+.item-card h3 .title-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.item-card h3 .title-link:hover {
+  color: var(--primary);
+}
+
+.item-card h3 .title-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* The thumbnail is a link to the item's URL. The anchor covers the whole
+   media slot and sits above the image so the click lands on the link, while
+   the image itself stays visible underneath. */
+.thumb-link {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: block;
+  text-decoration: none;
+}
+
 .item-card .meta {
   color: var(--muted);
   font-size: 0.88rem;

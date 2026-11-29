@@ -58,7 +58,10 @@ function boot() {
 
   cards.forEach(function (card, i) {
     assert.ok(card.querySelector(".card-body"), "card has a content body");
-    assert.ok(card.querySelector(".card-body > h3 a"), "title is inside the body");
+    // The title is a link for items with a URL and a button (open the editor)
+    // for items without one; either way it lives inside the body.
+    assert.ok(card.querySelector(".card-body > h3 a, .card-body > h3 button"),
+      "title is inside the body");
     assert.ok(card.querySelector(".card-body > .item-actions"), "actions are inside the body");
     assert.strictEqual(card.querySelector(".chip").textContent, ITEMS[i].tags[0]);
 

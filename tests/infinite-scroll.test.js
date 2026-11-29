@@ -284,6 +284,21 @@ test("the fetched thumbnail is inserted into the card in place", async function 
   assert.strictEqual(img.getAttribute("src"), "https://img/a.jpg", "thumbnail src set");
 });
 
+test("the fetched thumbnail is a link to the item's URL", async function () {
+  const w = boot([
+    { items: [item("a")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  const link = cards(w)[0].querySelector(".card-media a.thumb-link");
+  assert.ok(link, "the inserted thumbnail is wrapped in a link");
+  assert.strictEqual(link.getAttribute("href"), "https://example.com/a",
+    "the thumbnail links to the item's URL");
+  assert.strictEqual(link.getAttribute("target"), "_blank",
+    "the thumbnail opens in a new tab");
+});
+
 test("only the newly loaded page is auto-fetched, the earlier page is not repeated", async function () {
   const w = boot([
     { items: [item("a")], next_cursor: "c1", has_more: true },

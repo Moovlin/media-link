@@ -639,6 +639,7 @@
       if (action === "edit") { openEdit(JSON.parse(btn.getAttribute("data-json"))); }
       else if (action === "delete") { openDelete(id); }
       else if (action === "fetch") { fetchMetadataForItem(JSON.parse(btn.getAttribute("data-json"))); }
+      else if (action === "details") { navigate("item/" + id); }
     });
     // The detail page has its own delete button; reuse the same confirmation.
     document.getElementById("item-view") && document
@@ -1069,16 +1070,36 @@
     scrollObserver.observe(sentinel);
   }
 
+  // cardLinkAttrs returns the attributes for a link that opens the item's own
+  // URL in a new tab. Items without a URL (books, movies, ...) have nowhere to
+  // go, so their title opens the editor instead.
+  function cardLinkAttrs(item) {
+    if (!item.url) return null;
+    return ' href="' + esc(item.url) + '" target="_blank" rel="noopener"';
+  }
+
   function renderCard(item) {
     // The API returns tags as names; tag_ids are only for the editor. Using
     // tag_ids here would render raw UUIDs when the tags list isn't loaded.
     var tags = item.tags || [];
+    // The title and the thumbnail both point at the item's own URL when it has
+    // one. Without a URL the title becomes an edit control instead.
+    var linkAttrs = cardLinkAttrs(item);
     // Only items with a thumbnail get a media slot (and its loading shimmer).
     var media = item.thumbnail_url
-      ? '<div class="card-media"><div class="skeleton"></div><img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy"></div>'
+      ? '<div class="card-media"><div class="skeleton"></div>' +
+        (linkAttrs
+          ? '<a class="thumb-link"' + linkAttrs + '><img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy"></a>'
+          : '<img class="thumbnail" src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy">') +
+        "</div>"
       : "";
+    // Without a URL there is nothing to open, so the title opens the editor.
+    var title = linkAttrs
+      ? '<h3><a' + linkAttrs + '>' + esc(item.title) + "</a></h3>"
+      : '<h3><button type="button" class="title-link" data-action="edit" data-json="' +
+        esc(JSON.stringify(item)) + '">' + esc(item.title) + "</button></h3>";
     var parts = [
-      '<h3><a href="' + BASE + '/item/' + esc(item.id) + '">' + esc(item.title) + '</a></h3>',
+      title,
       '<div class="meta"><div class="row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
       starsHTML(item.rating) +
@@ -1095,6 +1116,10 @@
       '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
       (META_FETCH && item.url ? '<button class="btn btn-small" data-action="fetch" data-id="' + esc(item.id) +
         '" data-json="' + esc(JSON.stringify(item)) + '">Fetch</button>' : "") +
+      // The title and thumbnail now go to the item's own URL, so the detail
+      // view (notes, metadata) needs its own way in. It is a button so the
+      // app can route to it client-side, like the rest of the UI.
+      '<button class="btn btn-small" data-action="details" data-id="' + esc(item.id) + '">Details</button>' +
       "</div>"
     ];
     return '<div class="item-card">' + media +
@@ -1182,13 +1207,17 @@
 
   // applyThumbnail inserts the image into a card that had no media slot and
   // wires up the load/error handlers.
-  function applyThumbnail(card, thumbnailURL) {
+  function applyThumbnail(card, thumbnailURL, itemURL) {
     if (!card || !thumbnailURL) return;
     var media = card.querySelector(".card-media");
     if (!media) {
       media = document.createElement("div");
       media.className = "card-media";
-      media.innerHTML = '<div class="skeleton"></div><img class="thumbnail" src="' + esc(thumbnailURL) + '" alt="" loading="lazy">';
+      // The thumbnail is a link to the item's URL, exactly as in the markup
+      // the card was rendered with.
+      var img = '<img class="thumbnail" src="' + esc(thumbnailURL) + '" alt="" loading="lazy">';
+      media.innerHTML = '<div class="skeleton"></div>' +
+        (itemURL ? '<a class="thumb-link" href="' + esc(itemURL) + '" target="_blank" rel="noopener">' + img + "</a>" : img);
       card.insertBefore(media, card.firstChild);
     }
     initThumbnails();
@@ -1257,11 +1286,13 @@
     }
     var card = findCard(id);
     if (!card) return;
-    var title = card.querySelector(".card-body > h3 a");
+    // The title is a link for items with a URL and a button for items without
+    // one, so both shapes have to be covered when the text changes.
+    var title = card.querySelector(".card-body > h3 a, .card-body > h3 button");
     if (title && updated.title) title.textContent = updated.title;
     var desc = card.querySelector(".card-body > .description");
     if (desc && updated.description) desc.textContent = updated.description;
-    if (updated.thumbnail_url) applyThumbnail(card, updated.thumbnail_url);
+    if (updated.thumbnail_url) applyThumbnail(card, updated.thumbnail_url, (cached || {}).url);
   }
 
   // fetchMetadataForCreate pre-fills the create form without saving anything
