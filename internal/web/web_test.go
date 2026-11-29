@@ -2,6 +2,8 @@ package web_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -205,6 +207,13 @@ func TestConfigInjected(t *testing.T) {
 // TestClientScriptsIncluded ensures every page loads the client JS from the
 // shared shellFoot. Without these tags app.js never binds the sign-in form (or
 // any other dynamic behavior), so the UI is inert even though it renders.
+//
+// The scripts are referenced through the asset helper, which appends a content
+// hash. That is not cosmetic: the static handler sends no Cache-Control, so a
+// browser heuristically caches /static/js/app.js and keeps running the copy it
+// already has. Without the hash a redeploy leaves every open tab on the old
+// JavaScript, and the cross-tab change poller never starts. The test therefore
+// asserts the hash is present and matches the embedded file.
 func TestClientScriptsIncluded(t *testing.T) {
 	cfg := &config.Config{AuthStrategies: []string{"token"}}
 	h, err := web.New(cfg, "test")
@@ -214,9 +223,32 @@ func TestClientScriptsIncluded(t *testing.T) {
 	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/session"} {
 		body := render(t, h, path, false)
 		for _, script := range []string{"/static/js/api.js", "/static/js/app.js"} {
-			if !strings.Contains(body, `<script src="`+script+`"></script>`) {
-				t.Errorf("%s: missing client script %q", path, script)
+			if !strings.Contains(body, `<script src="`+script+`?v=`) {
+				t.Errorf("%s: missing cache-busted client script %q", path, script)
 			}
+		}
+	}
+}
+
+// TestClientScriptHashMatchesEmbeddedFile pins the asset hash to the bytes
+// actually embedded in the binary. If the two ever disagree, the browser
+// refetches the old file under the new URL and the fix silently stops working.
+func TestClientScriptHashMatchesEmbeddedFile(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+	for _, name := range []string{"api.js", "app.js"} {
+		data, err := web.WebFS.ReadFile("web/static/js/" + name)
+		if err != nil {
+			t.Fatalf("read embedded %s: %v", name, err)
+		}
+		sum := sha256.Sum256(data)
+		want := "?v=" + hex.EncodeToString(sum[:])[:8]
+		if !strings.Contains(body, `src="/static/js/`+name+want+`"`) {
+			t.Errorf("%s: rendered page does not reference the embedded file's hash %q", name, want)
 		}
 	}
 }

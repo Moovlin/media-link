@@ -69,8 +69,8 @@
   <footer class="footer">Media Link v{{ .MediaLink.Version }} · self-hosted</footer>
 </div>
 <div id="toast-container" class="toast-container"></div>
-<script src="/static/js/api.js"></script>
-<script src="/static/js/app.js"></script>
+<script src="{{ asset "/static/js/api.js" }}"></script>
+<script src="{{ asset "/static/js/app.js" }}"></script>
 </body>
 </html>
 {{end}}
