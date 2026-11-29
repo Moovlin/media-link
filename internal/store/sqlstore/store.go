@@ -154,9 +154,9 @@ func (s *SQLStore) ensureTagIDs(ctx context.Context, tx *sql.Tx, names []string)
 	for _, name := range names {
 		var id string
 		err := tx.QueryRowContext(ctx, s.dialect.Query(`
-			INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)
+			INSERT INTO tags (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)
 			ON CONFLICT(name) DO UPDATE SET name = excluded.name
-			RETURNING id`), uuid.NewString(), normalizeTag(name), now).Scan(&id)
+			RETURNING id`), uuid.NewString(), normalizeTag(name), now, now).Scan(&id)
 		if err != nil {
 			return nil, fmt.Errorf("ensure tag %q: %w", name, err)
 		}
@@ -592,18 +592,24 @@ func (s *SQLStore) GetTag(ctx context.Context, id string) (*model.Tag, error) {
 }
 
 // CreateTag creates a tag or returns the existing one with the same name.
+// Reusing an existing name is a no-op, so the ON CONFLICT branch deliberately
+// leaves updated_at alone: nothing a reader can see has changed, and the change
+// token must not move for it.
 func (s *SQLStore) CreateTag(ctx context.Context, name string) (*model.Tag, error) {
+	now := nowString()
 	row := s.db.QueryRowContext(ctx, s.dialect.Query(`
-		INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)
+		INSERT INTO tags (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET name = excluded.name
-		RETURNING id, name, created_at`), uuid.NewString(), normalizeTag(name), nowString())
+		RETURNING id, name, created_at`), uuid.NewString(), normalizeTag(name), now, now)
 	return scanTag(row)
 }
 
-// RenameTag changes a tag's normalized name.
+// RenameTag changes a tag's normalized name. updated_at is what makes the rename
+// visible to the change token: created_at cannot move, and the row count does not.
 func (s *SQLStore) RenameTag(ctx context.Context, id, name string) (*model.Tag, error) {
 	row := s.db.QueryRowContext(ctx, s.dialect.Query(`
-		UPDATE tags SET name = ? WHERE id = ? RETURNING id, name, created_at`), normalizeTag(name), id)
+		UPDATE tags SET name = ?, updated_at = ? WHERE id = ?
+		RETURNING id, name, created_at`), normalizeTag(name), nowString(), id)
 	return scanTag(row)
 }
 
@@ -841,4 +847,44 @@ func (s *SQLStore) queryCounts(ctx context.Context, query string, out *[]model.C
 		*out = append(*out, bucket)
 	}
 	return rows.Err()
+}
+
+// changeTokenQuery folds both mutable tables into one statement, so the poll
+// costs a single round trip. Each MAX(updated_at) is an index seek (the DESC
+// indexes put the newest value first) and each COUNT(*) walks the narrowest
+// index instead of the table rows, which keeps the query cheap enough to run
+// every few seconds from every open tab.
+const changeTokenQuery = `SELECT
+	(SELECT COUNT(*) FROM media_items),
+	(SELECT COALESCE(MAX(updated_at), '') FROM media_items),
+	(SELECT COUNT(*) FROM tags),
+	(SELECT COALESCE(MAX(updated_at), '') FROM tags)`
+
+// ChangeToken returns a token that changes whenever an item or a tag is
+// created, updated, renamed or deleted.
+//
+// Neither aggregate covers everything on its own:
+//
+//   - MAX(updated_at) moves on every insert (the new row carries the freshest
+//     timestamp) and on every update or rename, but not on a delete: removing a
+//     row that is not the newest leaves MAX exactly where it was.
+//   - COUNT(*) moves on every insert and delete, but not on an update.
+//
+// Together they detect all six mutations, and they cannot cancel out between two
+// polls: a create or an update always pushes MAX to a strictly newer timestamp,
+// and a delete-only interval always changes COUNT.
+//
+// Tag *usage* (which items carry a tag) is covered too: media_tags is only ever
+// rewritten by CreateItem/UpdateItem, which bump media_items.updated_at.
+func (s *SQLStore) ChangeToken(ctx context.Context) (string, error) {
+	var itemCount int
+	var itemUpdated string
+	var tagCount int
+	var tagUpdated string
+	err := s.db.QueryRowContext(ctx, s.dialect.Query(changeTokenQuery)).
+		Scan(&itemCount, &itemUpdated, &tagCount, &tagUpdated)
+	if err != nil {
+		return "", fmt.Errorf("change token: %w", err)
+	}
+	return fmt.Sprintf("i:%d:%s|t:%d:%s", itemCount, itemUpdated, tagCount, tagUpdated), nil
 }

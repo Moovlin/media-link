@@ -8,6 +8,10 @@ fetcher, config and logger; `New()` constructs it.
   title/description/thumbnail, or replaces them when overwrite is requested),
   `enrichOnCreate` (optional fetch-on-create), `timestampNow`, `splitValues`
   (repeatable/comma-separated filter params).
+- `changes.go` — `Changes` (`GET /api/v1/changes`) answers
+  `{"token": "..."}` for the web UI's cross-tab poll, and `stampChangeToken` puts the
+  same value in the `X-Change-Token` header of every successful mutation. A stamp
+  failure only logs: the client's fallback covers it.
 - `items.go` — CreateItem, ListItems (filters + cursor pagination), GetItem,
   ReplaceItem (PUT), PatchItem (PATCH with `Optional` fields), DeleteItem (204).
 - `tags.go` — ListTags (with item counts), CreateTag, RenameTag, DeleteTag.
@@ -26,3 +30,5 @@ fetcher, config and logger; `New()` constructs it.
 
 Handlers never depend on how auth was obtained — only on `auth.Principal`. All
 output goes through `httpx.WriteJSON` / problem helpers.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

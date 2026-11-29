@@ -44,7 +44,11 @@
         /* non-JSON response; leave data null */
       }
     }
-    return { ok: res.ok, status: res.status, data: data, text: text };
+    // Successful mutations stamp the change token of the state they wrote, so
+    // the caller can update its cross-tab polling baseline without asking again.
+    // Deletes answer 204 with no body, which is why it is a header.
+    var stamped = res.headers.get("x-change-token") || "";
+    return { ok: res.ok, status: res.status, data: data, text: text, changeToken: stamped };
   }
 
   window.MediaLinkAPI = {
@@ -105,6 +109,11 @@
     },
     stats: function () {
       return request("/stats");
+    },
+    // The cross-tab sync ping: {"token": "..."} changes whenever any item or
+    // tag is written anywhere.
+    changes: function () {
+      return request("/changes");
     },
   };
 

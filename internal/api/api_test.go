@@ -31,7 +31,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	cfg := &config.Config{
 		DBDriver:             "sqlite",
-		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
+		DBDSN:                filepath.Join(tempDir(t), "test.db"),
 		AuthStrategies:       []string{"token"},
 		MetadataFetchEnabled: false,
 		MetadataFetchTimeout: time.Second,
@@ -464,7 +464,7 @@ func TestBasePathRouting(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{
 		DBDriver:             "sqlite",
-		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
+		DBDSN:                filepath.Join(tempDir(t), "test.db"),
 		AuthStrategies:       []string{"token"},
 		MetadataFetchEnabled: false,
 		UIBasePath:           "/app",
@@ -563,5 +563,142 @@ func TestStaticAssetsServed(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), tc.want) {
 			t.Errorf("GET %s: expected %q in body", tc.path, tc.want)
 		}
+	}
+}
+
+// readChangeToken polls GET /api/v1/changes and returns its token.
+func readChangeToken(t *testing.T, env *testEnv) string {
+	t.Helper()
+	rec := env.do(t, http.MethodGet, "/api/v1/changes", "", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/changes: status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode changes response %q: %v", rec.Body.String(), err)
+	}
+	if body.Token == "" {
+		t.Fatal("changes response has an empty token")
+	}
+	return body.Token
+}
+
+// assertStamped checks the mutation reported the token of the state it wrote, so
+// the client can move its polling baseline without waiting for the next poll.
+func assertStamped(t *testing.T, rec *httptest.ResponseRecorder, what string) string {
+	t.Helper()
+	stamped := rec.Header().Get("X-Change-Token")
+	if stamped == "" {
+		t.Fatalf("%s response is missing the X-Change-Token header", what)
+	}
+	return stamped
+}
+
+// TestChangesEndpoint covers the cross-tab sync contract: the endpoint is
+// authenticated, stable while nothing happens, and moves with every mutation —
+// and each mutation hands back the token of the state it wrote.
+func TestChangesEndpoint(t *testing.T) {
+	env := newTestEnv(t)
+
+	// A GET, so the CSRF guard does not apply, but the auth middleware does.
+	if code := env.do(t, http.MethodGet, "/api/v1/changes", "", false).Code; code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", code)
+	}
+
+	before := readChangeToken(t, env)
+	if after := readChangeToken(t, env); after != before {
+		t.Fatalf("token moved between two polls with no write: %q -> %q", before, after)
+	}
+
+	created := env.do(t, http.MethodPost, "/api/v1/items",
+		`{"title":"Dune","url":"https://example.com/dune","tags":["sci-fi"]}`, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	item := decode[model.Item](t, created)
+	token := assertStamped(t, created, "create item")
+	if token == before {
+		t.Fatal("creating an item did not change the token")
+	}
+	if polled := readChangeToken(t, env); polled != token {
+		t.Fatalf("token after create: polled %q, header %q", polled, token)
+	}
+	before = token
+
+	patched := env.do(t, http.MethodPatch, "/api/v1/items/"+item.ID, `{"notes":"re-read"}`, true)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch status = %d", patched.Code)
+	}
+	token = assertStamped(t, patched, "patch item")
+	if token == before {
+		t.Fatal("patching an item did not change the token")
+	}
+	before = token
+
+	// Tags: the rename is the mutation that needs tags.updated_at, and a delete
+	// removes a row, which is what the token's COUNT half is for.
+	tagID := decode[[]model.TagWithCount](t, env.do(t, http.MethodGet, "/api/v1/tags", "", true))[0].ID
+	renamed := env.do(t, http.MethodPatch, "/api/v1/tags/"+tagID, `{"name":"classics"}`, true)
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("rename tag status = %d: %s", renamed.Code, renamed.Body.String())
+	}
+	token = assertStamped(t, renamed, "rename tag")
+	if token == before {
+		t.Fatal("renaming a tag did not change the token")
+	}
+	before = token
+
+	deletedTag := env.do(t, http.MethodDelete, "/api/v1/tags/"+tagID, "", true)
+	if deletedTag.Code != http.StatusNoContent {
+		t.Fatalf("delete tag status = %d", deletedTag.Code)
+	}
+	token = assertStamped(t, deletedTag, "delete tag")
+	if token == before {
+		t.Fatal("deleting a tag did not change the token")
+	}
+	if deletedTag.Body.Len() != 0 {
+		t.Errorf("delete tag should carry no body, got %q", deletedTag.Body.String())
+	}
+	before = token
+
+	deletedItem := env.do(t, http.MethodDelete, "/api/v1/items/"+item.ID, "", true)
+	if deletedItem.Code != http.StatusNoContent {
+		t.Fatalf("delete item status = %d", deletedItem.Code)
+	}
+	token = assertStamped(t, deletedItem, "delete item")
+	if token == before {
+		t.Fatal("deleting an item did not change the token")
+	}
+	if polled := readChangeToken(t, env); polled != token {
+		t.Fatalf("token after delete: polled %q, header %q", polled, token)
+	}
+}
+
+// TestFailedMutationCarriesNoToken keeps the baseline honest: a rejected write
+// must not stamp a token, or the tab that made it would swallow the change that
+// another tab actually did make.
+func TestFailedMutationCarriesNoToken(t *testing.T) {
+	env := newTestEnv(t)
+	before := readChangeToken(t, env)
+
+	missing := env.do(t, http.MethodDelete, "/api/v1/items/does-not-exist", "", true)
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("delete missing item status = %d, want 404", missing.Code)
+	}
+	if stamped := missing.Header().Get("X-Change-Token"); stamped != "" {
+		t.Errorf("404 response stamped a change token: %q", stamped)
+	}
+	if got := readChangeToken(t, env); got != before {
+		t.Errorf("a failed delete moved the token: %q -> %q", before, got)
+	}
+
+	invalid := env.do(t, http.MethodPost, "/api/v1/items", `{"title":""}`, true)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid create status = %d, want 400", invalid.Code)
+	}
+	if stamped := invalid.Header().Get("X-Change-Token"); stamped != "" {
+		t.Errorf("400 response stamped a change token: %q", stamped)
 	}
 }

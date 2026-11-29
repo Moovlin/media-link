@@ -65,6 +65,12 @@
   // True while a page request is in flight. Guards against the scroll
   // observer firing a second request for the same page.
   var listLoading = false;
+  // Scopes handed to refresh() while a list request is in flight. renderList()
+  // ignores a reload started mid-request (it returns false and does nothing),
+  // so a refresh requested at that moment is parked here and replayed by
+  // drainRefresh once the in-flight load settles. Without this, a mutation that
+  // lands while the list is loading would be silently lost.
+  var pendingRefresh = null;
   // True when the API said another page exists.
   var hasMore = false;
   // The observer that watches the sentinel below the list to trigger the next
@@ -675,6 +681,9 @@
       if (clearToken) {
         localStorage.removeItem("medialink-token");
         principal = null;
+        // No session, nothing to sync: tear the poller down instead of letting
+        // it keep hitting an endpoint that now answers 401.
+        stopChangePolling();
         renderPrincipal();
         goToSignIn();
       }
@@ -938,7 +947,7 @@
     state.order = sort[1] || "desc";
 
     state.cursor = "";
-    renderList();
+    refresh({ list: true });
     updateFilterBadge();
     syncTypeBarActive();
   }
@@ -1024,8 +1033,217 @@
     }).catch(function () {
       listLoading = false;
       toast("Network error.", "error");
+    }).then(function () {
+      // Reaches here on every settled path (success, the !res.ok early return,
+      // and the catch), once listLoading is back to false. Replays any refresh
+      // that had to wait out this request.
+      drainRefresh();
     });
     return true;
+  }
+
+  // ---- refresh funnel ----
+  // refresh() is the single place every mutation declares what it changed,
+  // instead of hand-listing its own reload calls. Scopes:
+  //   list  — the item list (renderList, always a reset so cards are replaced,
+  //           not appended; a mutation restarts pagination at page one)
+  //   item  — an open item detail page; the value is the item id and it only
+  //           acts when that page is actually showing (renderItemIfOpen)
+  //   tags  — the tag cache, the tags table, the editor's tag picker and the
+  //           tag chips on the list cards
+  //   types — media type selects + the type bar (loadMediaTypes)
+  //   stats — the stats page (renderStats)
+  // Each scope is a no-op when its target element is not in the DOM, because
+  // the renderers bail out on a missing container, so a mutation can request a
+  // broad scope safely regardless of the page the user is on.
+  function refresh(scope) {
+    scope = scope || {};
+    // renderList() drops a reload issued while a page is in flight, so a scope
+    // that touches the list must not run now: park it and let drainRefresh()
+    // replay it when the current load settles. Scopes that never touch the list
+    // (item alone, types, stats) have no such collision and run at once.
+    if ((scope.list || scope.tags) && listLoading) {
+      pendingRefresh = mergeScope(pendingRefresh, scope);
+      return;
+    }
+    applyRefresh(scope);
+  }
+
+  // applyRefresh performs the work behind a scope. It never queues, so it is
+  // safe to call directly from drainRefresh() without a reload looping back.
+  function applyRefresh(scope) {
+    if (scope.item) renderItemIfOpen(scope.item);
+    // A tag change is only visible on the cards after the list reloads (chips
+    // are drawn from each item's tag names, which the server keeps current), so
+    // the tags scope refreshes the table/picker AND asks for a list reload.
+    if (scope.tags) renderTags();
+    if (scope.list || scope.tags) renderList();
+    if (scope.types) loadMediaTypes();
+    if (scope.stats) renderStats();
+  }
+
+  // renderItemIfOpen only hits the network when the detail page for this id is
+  // genuinely open. Off that page there is no #item-view and renderItem() would
+  // throw, and a mutation elsewhere should not trigger a needless fetch. The
+  // path is compared with stripBase so it stays correct under a UI base path,
+  // matching how route() picks the item view.
+  function renderItemIfOpen(id) {
+    if (id && stripBase(location.pathname) === "/item/" + id) renderItem(id);
+  }
+
+  // mergeScope folds a newly requested scope into one already queued. Booleans
+  // just switch on, and the latest id wins for the scalar item scope, so
+  // several refreshes queued during one load collapse into a single reload that
+  // keeps every part the user touched.
+  function mergeScope(base, add) {
+    var out = base || {};
+    Object.keys(add).forEach(function (key) { out[key] = add[key]; });
+    return out;
+  }
+
+  // drainRefresh runs whatever a prior refresh queued while the last load was
+  // in flight. Clearing the pending set before running is what makes this
+  // converge: a reload started here does not immediately re-run the same work,
+  // and with no further mutations the queue simply empties.
+  function drainRefresh() {
+    var scope = pendingRefresh;
+    if (!scope) return;
+    pendingRefresh = null;
+    applyRefresh(scope);
+  }
+
+  // ---- cross-tab sync ----
+  // A change made in one tab has to show up in the others. There is no push
+  // channel here (no SSE, no WebSocket, no build step), so the UI polls a
+  // server-side change token every few seconds and reloads through the funnel
+  // above when it moves. The token is global — "something changed anywhere" —
+  // because per-user attribution is out of scope, and in a self-hosted library
+  // every open tab belongs to someone who wants to see the change anyway.
+  var CHANGE_POLL_MS = 3000;
+  // The token this tab's DOM is known to reflect. null until the first sample
+  // arrives: the poller never guesses at a baseline it has not actually seen.
+  var changeToken = null;
+  // The interval handle plus the three guards that keep the poller from racing
+  // the tab's own writes (see pollChanges and adoptMutationToken).
+  var pollTimer = null;
+  var pollInFlight = false;   // at most one /changes request outstanding
+  var mutationTick = 0;       // bumped whenever this tab mutates something
+  var adoptNextToken = false; // ignore the next difference (no-token fallback)
+
+  // visibleScope maps the page the user is looking at onto the refresh scope it
+  // needs, with the same path checks route() uses so the two cannot disagree.
+  // The sign-in page has nothing data-backed on it, so it reports no scope.
+  function visibleScope() {
+    var path = stripBase(location.pathname);
+    if (path === "/session") return null;
+    if (path === "/tags") return { tags: true };
+    if (path === "/stats") return { stats: true };
+    var m = /^\/item\/([^/?#]+)$/.exec(path);
+    if (m) return { item: m[1], list: true, types: true };
+    return { list: true, types: true };
+  }
+
+  // pollChanges asks the server whether anything moved. Every failure path
+  // leaves the baseline untouched, so a blip on the wire cannot turn into a
+  // reload the moment the connection comes back.
+  function pollChanges() {
+    if (pollInFlight) return;
+    pollInFlight = true;
+    // Sampled before the request goes out: if a local mutation lands while it is
+    // in flight, that response carries a newer baseline than this sample can, so
+    // the sample is dropped rather than moving the baseline backwards.
+    var tickAtRequest = mutationTick;
+
+    var pending;
+    try {
+      pending = API.changes();
+    } catch (e) {
+      pollInFlight = false;
+      return;
+    }
+    if (!pending || typeof pending.then !== "function") {
+      pollInFlight = false;
+      return;
+    }
+
+    pending.then(function (res) {
+      pollInFlight = false;
+      if (!pollTimer || mutationTick !== tickAtRequest) return;
+      // Anything that is not a clean token — a 500, a proxy returning HTML, a
+      // truncated body — is treated as "no information", not as "no change".
+      if (!res || !res.ok || !res.data || typeof res.data.token !== "string") return;
+      var token = res.data.token;
+      if (changeToken === null) {
+        changeToken = token; // the first sample only seeds the baseline
+        return;
+      }
+      if (token === changeToken) return;
+      changeToken = token;
+      if (adoptNextToken) {
+        // This tab wrote something and the server did not report the resulting
+        // token, so the difference is (probably) ours and the mutation already
+        // refreshed the UI. Swallow it once.
+        adoptNextToken = false;
+        return;
+      }
+      var scope = visibleScope();
+      if (scope) refresh(scope);
+    }).catch(function () {
+      pollInFlight = false;
+      /* network error: keep the baseline, retry on the next tick */
+    });
+  }
+
+  // startChangePolling begins polling once there is a principal. Anonymous
+  // visitors get a 401 from every API route, so a poller would only add failing
+  // requests to the page. Note the check is for a principal, not for a subject:
+  // /api/v1/me answers subject "" for a plain API token, and those sessions must
+  // sync too. The first sample is taken immediately (it only seeds the baseline)
+  // so an external change is noticed one interval after the page loads at the
+  // latest, not two.
+  function startChangePolling() {
+    if (pollTimer) return;
+    if (!principal) return;
+    // No endpoint (older api.js, or a stubbed test double) means no sync, and it
+    // also keeps environments that should not start timers from starting one.
+    if (typeof API.changes !== "function") return;
+    pollTimer = window.setInterval(pollChanges, CHANGE_POLL_MS);
+    pollChanges();
+  }
+
+  // stopChangePolling tears the poller down on sign-out, so a stale session
+  // cannot keep hitting an endpoint that now answers 401.
+  function stopChangePolling() {
+    if (pollTimer) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    changeToken = null;
+    adoptNextToken = false;
+  }
+
+  // adoptMutationToken runs after every successful mutation, with that
+  // mutation's response. It is what keeps a tab from reloading itself for its
+  // own write:
+  //
+  //   - The server stamps X-Change-Token on every successful write (api.js
+  //     surfaces it as res.changeToken), so the baseline becomes exactly the
+  //     state the mutation's own refresh rendered. No extra round trip, no
+  //     window where the poller can mistake our write for someone else's, and a
+  //     poll already in flight is discarded by the mutationTick check.
+  //   - When a response carries no stamp the exact value is unknown (the token
+  //     may have moved while the request was in flight), so the next observed
+  //     difference is swallowed once instead. That covers an older server and
+  //     stubbed APIs; the cost is that a genuine foreign change landing in the
+  //     same instant waits for the following change to be picked up.
+  function adoptMutationToken(res) {
+    mutationTick++;
+    if (res && typeof res.changeToken === "string" && res.changeToken) {
+      changeToken = res.changeToken;
+      adoptNextToken = false;
+      return;
+    }
+    if (pollTimer) adoptNextToken = true;
   }
 
   // updateLoadMoreUI reflects whether another page exists. The button stays
@@ -1183,6 +1401,10 @@
       // Mark as attempted either way so a failing page is not retried on
       // every scroll.
       autoFetched[item.id] = true;
+      // The server wrote fetched_at/thumbnail onto the item, so take the token it
+      // reported: the card is updated in place below, and a poll that fired for
+      // this write would reload the whole list for nothing.
+      if (res && res.ok) adoptMutationToken(res);
       if (res.ok && res.data) applyFetchedItem(item.id, res.data);
       if (done) done();
     }).catch(function () {
@@ -1266,8 +1488,14 @@
     if (!getMetaFetch() || !item.url) return;
     API.fetchMetadata({ url: item.url, item_id: item.id }).then(function (res) {
       if (!res.ok) { toast(res.text || "Fetch failed.", "error"); return; }
+      // Saving metadata onto an item is a write: adopt its token so the poller
+      // does not read this tab's own fetch as someone else's change.
+      adoptMutationToken(res);
       toast("Metadata updated.", "success");
-      renderItem(item.id);
+      // Refresh the detail page only if it is the one that is open; on a list
+      // card the fetch updates in place below so the pages the user already
+      // scrolled through are preserved (no full list reload).
+      refresh({ item: item.id });
       // Update the card in place so the list keeps the pages the user has
       // already scrolled through.
       applyFetchedItem(item.id, res.data);
@@ -1419,11 +1647,15 @@
     };
     API.createItem(body).then(function (res) {
       if (!res.ok) { toast("Could not create item.", "error"); return; }
+      adoptMutationToken(res);
       hide("create-modal");
       toast("Item created.", "success");
+      // A new item lands in the list (and may introduce a media type), so clear
+      // any active search and reload. applyFilters routes the list reload through
+      // the funnel; the type bar needs its own scope.
       setVal("f-q", "");
       applyFilters();
-      loadMediaTypes();
+      refresh({ types: true });
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -1472,10 +1704,13 @@
     };
     API.patchItem(editing.id, body).then(function (res) {
       if (!res.ok) { toast("Could not save item.", "error"); return; }
+      adoptMutationToken(res);
       hide("edit-modal");
       toast("Item saved.", "success");
-      if (location.pathname === "/item/" + editing.id) { renderItem(editing.id); }
-      renderList();
+      // Refresh the open detail page (only if this item is the one being
+      // viewed) and reload the list. The funnel turns the raw pathname check
+      // into a base-path-aware one.
+      refresh({ item: editing.id, list: true });
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -1495,38 +1730,56 @@
     var id = deletingId;
     API.deleteItem(id).then(function (res) {
       if (!res.ok) { toast("Could not delete item.", "error"); return; }
+      adoptMutationToken(res);
       hide("delete-modal");
       deletingId = null;
       delete itemsById[id];
       toast("Item deleted.", "success");
       if (stripBase(location.pathname) === "/item/" + id) {
-        navigate("/"); // re-renders the list on the detail page
+        // Deleting the item you are viewing has to leave the detail page:
+        // routing home re-renders the list, so only the type bar still needs a
+        // refresh here.
+        navigate("/");
+        refresh({ types: true });
       } else {
-        renderList();
+        refresh({ list: true, types: true });
       }
-      loadMediaTypes();
     }).catch(function () { toast("Network error.", "error"); });
   }
 
   // ---- tags ----
+  // renderTags refreshes the cached tag list (tagsList) and redraws every place
+  // tags appear. tagsList is the cache the edit modal's tag picker and the
+  // rename dialog read names from, so it has to be updated here or a renamed or
+  // deleted tag keeps a stale label in the editor. The tags table is only on the
+  // tags page and the picker is only relevant while an item is being edited, so
+  // both are guarded; the list cards are refreshed by the funnel separately.
   function renderTags() {
-    var el = document.getElementById("tags-body");
-    if (!el) return;
+    if (typeof API.listTags !== "function") return;
     API.listTags().then(function (res) {
       if (!res.ok) { toast("Failed to load tags.", "error"); return; }
-      var html = "";
-      res.data.forEach(function (t) {
-        html += '<tr>' +
-          '<td><a href="' + BASE + '/search?tag=' + encodeURIComponent(t.name) + '">' + esc(t.name) + '</a></td>' +
-          '<td class="count">' + t.item_count + '</td>' +
-          '<td class="actions">' +
-          (t.item_count > 0
-            ? '<button class="btn btn-small" data-action="rename" data-id="' + esc(t.id) + '">' +
-              (t.item_count > 1 ? "Rename" : "Edit") + '</button>'
-            : '<button class="btn btn-small danger" data-action="delete" data-id="' + esc(t.id) + ">Delete</button>") +
-          "</td></tr>";
-      });
-      el.innerHTML = html || '<tr><td colspan="3" class="empty">No tags yet.</td></tr>';
+      tagsList = Array.isArray(res.data) ? res.data : [];
+
+      var el = document.getElementById("tags-body");
+      if (el) {
+        var html = "";
+        tagsList.forEach(function (t) {
+          html += '<tr>' +
+            '<td><a href="' + BASE + '/search?tag=' + encodeURIComponent(t.name) + '">' + esc(t.name) + '</a></td>' +
+            '<td class="count">' + t.item_count + '</td>' +
+            '<td class="actions">' +
+            (t.item_count > 0
+              ? '<button class="btn btn-small" data-action="rename" data-id="' + esc(t.id) + '">' +
+                (t.item_count > 1 ? "Rename" : "Edit") + '</button>'
+              : '<button class="btn btn-small danger" data-action="delete" data-id="' + esc(t.id) + ">Delete</button>") +
+            "</td></tr>";
+        });
+        el.innerHTML = html || '<tr><td colspan="3" class="empty">No tags yet.</td></tr>';
+      }
+
+      // Rebuild the editor's checkbox list so an open edit modal reflects the
+      // new tag names (or a dropped tag) without the user reopening it.
+      if (editing) renderTagPicker(editing.tag_ids || []);
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -1537,8 +1790,9 @@
   function deleteTagRow(id) {
     API.deleteTag(id).then(function (res) {
       if (!res.ok) { toast("Could not delete tag.", "error"); return; }
+      adoptMutationToken(res);
       toast("Tag deleted.", "success");
-      renderTags();
+      refresh({ tags: true });
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -1549,14 +1803,16 @@
     if (id) {
       API.renameTag(id, name).then(function (res) {
         if (!res.ok) { toast("Could not rename tag.", "error"); return; }
+        adoptMutationToken(res);
         hide("tag-modal");
-        renderTags();
+        refresh({ tags: true });
       });
     } else {
       API.createTag(name).then(function (res) {
         if (!res.ok) { toast("Could not create tag.", "error"); return; }
+        adoptMutationToken(res);
         hide("tag-modal");
-        renderTags();
+        refresh({ tags: true });
       });
     }
   }
@@ -1619,6 +1875,7 @@
         principal = res.data;
         renderPrincipal();
         toast("Signed in.", "success");
+        startChangePolling();
         goFromSignIn();
       } else {
         localStorage.removeItem("medialink-token");
@@ -1714,6 +1971,11 @@
           if (res.ok) {
             principal = res.data;
             renderPrincipal();
+            // Sync starts with the session, not with the page: the seed sample it
+            // fires lands within a few ms of the initial data load above, so the
+            // window for a change to slip between them is the same one the first
+            // page load already has.
+            startChangePolling();
             if (stripBase(location.pathname) === "/session") goFromSignIn();
           } else {
             if (t) localStorage.removeItem("medialink-token");

@@ -33,6 +33,7 @@ func (h *Handler) CreateTag(w http.ResponseWriter, r *http.Request) {
 		httpx.LogAndWriteError(w, h.logger, "create tag", err)
 		return
 	}
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusCreated, tag)
 }
 
@@ -52,6 +53,7 @@ func (h *Handler) RenameTag(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, "rename tag", err)
 		return
 	}
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusOK, tag)
 }
 
@@ -66,5 +68,6 @@ func (h *Handler) DeleteTag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProblem(w, http.StatusNotFound, "Not found", "The requested tag does not exist")
 		return
 	}
+	h.stampChangeToken(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }

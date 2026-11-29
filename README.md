@@ -9,6 +9,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
+- Cross-tab sync: open tabs poll a change token and refresh themselves when another tab writes
 - API tokens with hashed storage and a CLI for create/list/revoke
 - API tokens, native OIDC/passkey sign-in (Pocket ID) and trusted reverse-proxy header auth; Cloudflare Tunnel ready
 - SQLite (pure Go driver) or Postgres (pgx), embedded migrations applied on startup
@@ -57,6 +58,7 @@ All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid
 | `POST` | `/api/v1/metadata/fetch` | Fetch metadata for a URL |
 | `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`) |
 | `GET` | `/api/v1/me` | Current principal (token, OIDC session or trusted proxy) |
+| `GET` | `/api/v1/changes` | Change token for cross-tab sync (see below) |
 | `GET` | `/healthz`, `/readyz`, `/version` | Liveness, DB readiness, build info |
 
 ### Create an item
@@ -134,6 +136,46 @@ curl -H "Authorization: Bearer ml_..." http://localhost:8080/api/v1/stats
 ```
 
 Errors use `application/problem+json` with `type`, `title`, `status` and `detail` fields.
+
+### Cross-tab sync
+
+```bash
+curl -H "Authorization: Bearer ml_..." http://localhost:8080/api/v1/changes
+```
+
+```json
+{"token": "i:42:2026-11-28T21:04:11.512331Z|t:8:2026-11-26T09:15:02.0912Z"}
+```
+
+The token is an opaque digest of "did anything change": the row count and the newest
+`updated_at` of `media_items` and of `tags`. It moves on every item create, update and
+delete and on every tag create, **rename** and delete. Renames need `tags.updated_at`
+(added in migration `0003`), and the counts are what make deletes visible: removing a
+row that is not the newest leaves `MAX(updated_at)` exactly where it was.
+
+The web UI polls this endpoint every 3 seconds while a session is active, and reloads
+whatever the current page shows (list, open item, tags or stats) when the token moves —
+so an edit made in one tab appears in the others without a manual reload. There is no
+push channel: no SSE, no WebSocket. The token is deliberately global (per-user
+attribution is out of scope), which is the right behavior for a self-hosted library
+where every open tab belongs to someone who wants to see the change.
+
+Every successful mutation also returns the token of the state it wrote, in an
+`X-Change-Token` response header:
+
+```
+HTTP/1.1 201 Created
+X-Change-Token: i:43:2026-11-28T21:09:55.091203Z|t:8:2026-11-26T09:15:02.0912Z
+```
+
+The value travels in a header rather than in the JSON body so the existing item and tag
+payloads stay unchanged and so `204 No Content` deletes can carry it too. It is stamped by
+`POST/PUT/PATCH/DELETE /api/v1/items…`, `POST/PATCH/DELETE /api/v1/tags…` and
+`POST /api/v1/metadata/fetch` when `item_id` is present. The client uses it to move its
+polling baseline to exactly the state it just rendered, which is what stops a tab from
+reloading a second time for its own write; a tab that gets no stamp falls back to ignoring
+the next difference it observes. Failed writes (400/404) carry no token, since nothing
+changed.
 
 ## Token management
 
@@ -424,7 +466,7 @@ make tidy     # go mod tidy
 make build    # binary at bin/medialink
 ```
 
-Tests use a temporary SQLite database and cover CRUD, validation, filters/pagination, tags, stats, auth and metadata parsing. Postgres integration tests are planned behind an `//go:build integration` tag.
+Tests use a temporary SQLite database and cover CRUD, validation, filters/pagination, tags, stats, auth, metadata parsing and the cross-tab change token. Postgres integration tests are planned behind an `//go:build integration` tag.
 
 ### Live reload while developing
 

@@ -6,7 +6,9 @@ handler tree.
 - `server.go` — `New()` builds the mux: public `GET /healthz`, `/readyz` (DB
   ping), `/version` (build info, db driver, auth strategies, metadata flag,
   `ui_base_path`); protected `/api/v1/*` routes wrapped in
-  `authenticator.CSRF(authenticator.Middleware(...))`; `/api/v1/stats` is public
+  `authenticator.CSRF(authenticator.Middleware(...))` — including
+  `GET /api/v1/changes`, the cross-tab sync poll (a GET, so CSRF does not apply
+  to it); `/api/v1/stats` is public
   only when `MEDIALINK_STATS_PUBLIC=true`. When an OIDC client is supplied,
   mounts `/auth/oidc/login`, `/auth/oidc/callback` and
   `POST /auth/oidc/logout` under `authenticator.OptionalAuth`, with CSRF on the
@@ -17,8 +19,11 @@ handler tree.
 - `Version` (default `"dev"`) is overridden at build time via `-ldflags`.
 - `api_test.go` — integration tests over a temp SQLite DB via `httptest`:
   auth-required routes, item lifecycle, validation, filters/pagination, tags &
-  stats, public health endpoints, `/me`, `tag_ids`, base-path routing and static
-  assets.
+  stats, public health endpoints, `/me`, `tag_ids`, base-path routing, static
+  assets, and the change-token contract (every mutation moves it and reports it
+  in `X-Change-Token`; a failed write reports nothing).
 
 Request bodies and validation live in `dto/`; endpoint implementations in
 `handlers/`. Errors are RFC 9457 `application/problem+json` via `httpx`.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

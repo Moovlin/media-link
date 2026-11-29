@@ -37,6 +37,7 @@ func (h *Handler) CreateItem(w http.ResponseWriter, r *http.Request) {
 		httpx.LogAndWriteError(w, h.logger, "create item", err)
 		return
 	}
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusCreated, item)
 }
 
@@ -113,6 +114,7 @@ func (h *Handler) ReplaceItem(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, "replace item", err)
 		return
 	}
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
@@ -218,6 +220,7 @@ func (h *Handler) PatchItem(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, "patch item", err)
 		return
 	}
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
@@ -232,5 +235,6 @@ func (h *Handler) DeleteItem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProblem(w, http.StatusNotFound, "Not found", "The requested item does not exist")
 		return
 	}
+	h.stampChangeToken(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }

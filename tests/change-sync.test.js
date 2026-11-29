@@ -1,0 +1,618 @@
+/* Behavioural tests for cross-tab sync: the UI polls GET /api/v1/changes and
+   reloads the visible page when the token moves, so a write made in one browser
+   tab shows up in the others.
+
+   The interesting half of this feature is what must NOT happen: a tab must never
+   reload for its own write, must not fire two polls at once, and must not lose
+   its baseline when a poll fails. Each case below drives the poller by hand (the
+   app schedules it with window.setInterval, which the fixture captures) so the
+   3s cadence costs no wall-clock time, and gates the /changes responses so the
+   races can be scheduled deterministically.
+
+   Run with `npm run test:js`. */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert");
+const { JSDOM, VirtualConsole } = require("jsdom");
+
+const APP_JS = fs.readFileSync(
+  path.join(__dirname, "..", "internal", "web", "web", "static", "js", "app.js"),
+  "utf8"
+);
+
+// jsdom reports unimplemented navigation (goToSignIn's location.replace on the
+// sign-out path) as a jsdomError on stderr. app.js already guards the call, so
+// keep page output but drop that noise.
+function quietConsole() {
+  const vc = new VirtualConsole();
+  vc.on("jsdomError", function () { /* not implemented: navigation */ });
+  ["log", "info", "warn", "error", "debug"].forEach(function (level) {
+    vc.on(level, function () {
+      (console[level] || console.log).apply(console, arguments);
+    });
+  });
+  return vc;
+}
+
+// The fixture carries every container the app knows about. Real page templates
+// each carry one of them; the scopes still hold because the refresh funnels are
+// asserted by what they *request*, and a page-only container is missing in the
+// stats case below.
+const SHELL =
+  '<!DOCTYPE html><html><body>' +
+    '<input id="f-q" type="search">' +
+    '<select id="f-status"><option value=""></option></select>' +
+    '<select id="f-type"><option value=""></option></select>' +
+    '<select id="f-min-rating"><option value=""></option></select>' +
+    '<select id="f-max-rating"><option value=""></option></select>' +
+    '<select id="f-sort"><option value="created_at:desc">newest</option></select>' +
+    '<button id="new-item"></button>' +
+    '<button id="load-more"></button>' +
+    '<div id="items"></div>' +
+    '<div id="type-bar"></div>' +
+    '<div id="type-bar-legend"></div>' +
+    '<div id="item-view"></div>' +
+    '<table id="tags-body"></table>' +
+    '<div id="create-modal" hidden><form id="create-form" novalidate>' +
+      '<input id="c-title"><div id="c-url-field"><input id="c-url"></div>' +
+      '<select id="c-media-type"><option value="book">book</option><option value="other">other</option></select>' +
+      '<select id="c-status"><option value="planned">planned</option></select>' +
+      '<div id="c-rating-field" hidden><input id="c-rating" type="number"></div>' +
+      '<input id="c-tags"><textarea id="c-notes"></textarea>' +
+      '<textarea id="c-description"></textarea><textarea id="c-metadata"></textarea>' +
+      '<button type="submit">Create</button>' +
+    '</form></div>' +
+    '<div id="delete-modal" hidden><strong id="delete-target"></strong>' +
+      '<input id="delete-id" type="hidden"><button id="delete-confirm">Delete</button></div>' +
+    '<div id="tag-modal" hidden><span id="tag-modal-title"></span>' +
+      '<input id="tag-name"><input id="tag-id" type="hidden">' +
+      '<form id="tag-form"><button type="submit">Save tag</button></form></div>' +
+    '<div class="drawer-auth" id="drawer-auth"></div>' +
+    '<div id="toast-container"></div>' +
+  '</body></html>';
+
+function item(id, extra) {
+  return Object.assign({
+    id: id,
+    title: "Item " + id,
+    url: "https://example.com/" + id,
+    media_type: "article",
+    status: "planned",
+    rating: null,
+    tags: [],
+    tag_ids: [],
+    thumbnail_url: "",
+    metadata: {},
+    fetched_at: "2026-01-01T00:00:00Z",
+    created_at: "2026-01-01",
+    updated_at: "2026-01-01"
+  }, extra || {});
+}
+
+// Every boot is remembered so the runner can close the window even when an
+// assertion fails partway through (a live jsdom timer would hang the run).
+const live = [];
+
+// bootSync mounts the app against a fake server that owns the change token.
+//
+//   opts.token        – the token the server starts on (default "v0")
+//   opts.authed       – whether /me answers (default true)
+//   opts.principal    – the /me payload (default a subject-carrying OIDC user)
+//   opts.stamped      – whether mutations report X-Change-Token (default true).
+//                       false models an older server, where the client has to
+//                       infer instead of reading the exact value.
+//   opts.withChanges  – whether the API client has the endpoint at all.
+//   opts.failChanges  – "reject" (network down) or anything else (a 500 answer)
+//   opts.gateChanges  – hold each /changes response until resolveChanges() runs
+//   opts.gateCreate   – hold the createItem response until resolveCreate()
+function bootSync(opts) {
+  opts = opts || {};
+  const dom = new JSDOM(SHELL, {
+    runScripts: "outside-only",
+    virtualConsole: quietConsole(),
+    url: opts.url || "http://localhost/"
+  });
+  const w = dom.window;
+  const stamped = opts.stamped !== false;
+  let failing = opts.failChanges || null;
+
+  const server = {
+    items: (opts.items || []).map(function (i) { return Object.assign({}, i); }),
+    tags: opts.tags || [],
+    token: opts.token === undefined ? "v0" : opts.token,
+    writes: 0
+  };
+
+  w.__list = 0;
+  w.__get = 0;
+  w.__tags = 0;
+  w.__stats = 0;
+  w.__changes = 0;
+  w.__poll = null;
+  w.__cleared = 0;
+  const heldChanges = [];
+  let heldCreate = null;
+
+  // Capture the scheduler instead of waiting three seconds per case. The handle
+  // is truthy like a real setInterval, the requested delay is recorded, and
+  // clearInterval is counted so the sign-out teardown can be asserted.
+  w.setInterval = function (fn, ms) { w.__poll = fn; w.__interval = ms; return 7; };
+  w.clearInterval = function () { w.__cleared++; };
+
+  // A write moves the token, exactly as the server's aggregates would.
+  function write() {
+    server.token = "v" + (++server.writes);
+  }
+  function writeResult() {
+    const res = { ok: true, status: 200, data: {} };
+    if (stamped) res.changeToken = server.token;
+    return res;
+  }
+
+  const api = {
+    listItems: function () {
+      w.__list++;
+      return Promise.resolve({
+        ok: true,
+        data: { items: server.items.map(function (i) { return Object.assign({}, i); }) }
+      });
+    },
+    getItem: function (id) {
+      w.__get++;
+      const found = server.items.filter(function (i) { return i.id === id; })[0];
+      return Promise.resolve(found ? { ok: true, data: Object.assign({}, found) } : { ok: false, data: null });
+    },
+    createItem: function (body) {
+      server.items.push(item("new-" + (server.items.length + 1), { title: body.title }));
+      write();
+      const res = writeResult();
+      if (opts.gateCreate) {
+        return new Promise(function (resolve) { heldCreate = function () { resolve(res); }; });
+      }
+      return Promise.resolve(res);
+    },
+    deleteItem: function (id) {
+      server.items = server.items.filter(function (i) { return i.id !== id; });
+      write();
+      return Promise.resolve(writeResult());
+    },
+    listTags: function () {
+      w.__tags++;
+      return Promise.resolve({ ok: true, data: server.tags.slice() });
+    },
+    renameTag: function () { write(); return Promise.resolve(writeResult()); },
+    createTag: function () { write(); return Promise.resolve(writeResult()); },
+    deleteTag: function () { write(); return Promise.resolve(writeResult()); },
+    stats: function () {
+      w.__stats++;
+      return Promise.resolve({
+        ok: true,
+        data: { by_type: [], by_status: [], by_tag: [], total_items: server.items.length }
+      });
+    },
+    fetchMetadata: function (body) { return Promise.resolve({ ok: true, data: body || {} }); },
+    me: function () {
+      return Promise.resolve(opts.authed === false
+        ? { ok: false, status: 401, data: null }
+        : { ok: true, status: 200, data: opts.principal || { subject: "alice", source: "token" } });
+    }
+  };
+  if (opts.withChanges !== false) {
+    api.changes = function () {
+      w.__changes++;
+      if (opts.gateChanges) {
+        return new Promise(function (resolve) {
+          heldChanges.push(function (token) {
+            resolve(token === null
+              ? { ok: false, status: 503, data: null }
+              : { ok: true, status: 200, data: { token: token } });
+          });
+        });
+      }
+      if (failing) {
+        return failing === "reject"
+          ? Promise.reject(new Error("network down"))
+          : Promise.resolve({ ok: false, status: 500, data: null });
+      }
+      return Promise.resolve({ ok: true, status: 200, data: { token: server.token } });
+    };
+  }
+
+  w.MediaLinkAPI = api;
+  w.MediaLinkToken = function () { return opts.authed === false ? "" : "ml_test"; };
+  w.MediaLink = { UIBase: "", MetaFetch: false };
+  if (opts.authed !== false) w.localStorage.setItem("medialink-token", "ml_test");
+  w.eval(APP_JS);
+  w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
+
+  const env = {
+    w: w,
+    server: server,
+    // change moves the token only: nothing else in the fixture changes, so any
+    // reload can come from the poller and nothing else.
+    change: function () { write(); return server.token; },
+    fail: function (mode) { failing = mode || null; },
+    tick: function () { if (w.__poll) w.__poll(); },
+    resolveChanges: function (token) {
+      const next = heldChanges.shift();
+      if (next) next(token);
+    },
+    resolveCreate: function () {
+      if (heldCreate) { const fn = heldCreate; heldCreate = null; fn(); }
+    },
+    stop: function () { w.close(); }
+  };
+  live.push(env);
+  return env;
+}
+
+function flush() {
+  return new Promise(function (resolve) { setImmediate(resolve); });
+}
+
+async function settle(times) {
+  for (let i = 0; i < (times || 2); i++) await flush();
+}
+
+function click(w, el) {
+  el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+}
+
+function submit(w, formId) {
+  w.document.getElementById(formId)
+    .dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+}
+
+// createThroughForm drives the real UI path: form submit -> API.createItem ->
+// the funnel refresh. Returns after everything has settled.
+async function createThroughForm(env) {
+  const w = env.w;
+  w.document.getElementById("c-title").value = "New book";
+  w.document.getElementById("c-media-type").value = "book"; // books need no URL
+  submit(w, "create-form");
+  await settle(3);
+}
+
+const tests = [];
+function test(name, fn) { tests.push([name, fn]); }
+
+// 1. The point of the feature: a token that moved reloads the list.
+test("a changed token reloads the item list", async function () {
+  const env = bootSync({ items: [item("a"), item("b")] });
+  await settle(2);
+  assert.ok(env.w.__poll, "the poller is scheduled");
+  assert.strictEqual(env.w.__interval, 3000, "polled every 3 seconds");
+  assert.strictEqual(env.w.__changes, 1, "the boot poll seeded the baseline once");
+  assert.strictEqual(env.w.__list, 1, "seeding did not also reload the page");
+
+  const before = env.w.__list;
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.strictEqual(env.w.__list, before + 1, "the list was reloaded exactly once");
+});
+
+// 2. Polling must be cheap in the DOM too: no token movement, no work.
+test("an unchanged token does not reload anything", async function () {
+  const env = bootSync({ items: [item("a")] });
+  await settle(2);
+
+  const before = { list: env.w.__list, stats: env.w.__stats, tags: env.w.__tags };
+  env.tick();
+  await settle(2);
+  env.tick();
+  await settle(2);
+
+  assert.strictEqual(env.w.__list, before.list, "no list reload");
+  assert.strictEqual(env.w.__stats, before.stats, "no type-bar reload");
+  assert.strictEqual(env.w.__tags, before.tags, "no tag reload");
+  assert.strictEqual(env.w.__changes, 3, "but the poll did run on each tick");
+});
+
+// 3. A tab must not reload for its own write. The server reports the token of the
+//    state it wrote, so the baseline is exact and the next poll matches it.
+test("a local mutation with a stamped token does not double-refresh", async function () {
+  const env = bootSync({ items: [item("a")] });
+  await settle(2);
+
+  await createThroughForm(env);
+  assert.strictEqual(env.server.token, "v1", "the write moved the server token");
+
+  const afterMutation = env.w.__list;
+  assert.ok(afterMutation > 1, "the mutation refreshed the list once");
+
+  env.tick();
+  await settle(2);
+  assert.strictEqual(env.w.__list, afterMutation, "the poll did not reload for our own write");
+
+  // …and a genuinely foreign change after it is still picked up.
+  env.change();
+  env.tick();
+  await settle(2);
+  assert.strictEqual(env.w.__list, afterMutation + 1, "the next external change still reloads");
+});
+
+// 4. Without a stamp (older server) the tab cannot know the exact token, so it
+//    ignores the next observed difference instead of reloading twice.
+test("a local mutation without a stamped token swallows one difference", async function () {
+  const env = bootSync({ items: [item("a")], stamped: false });
+  await settle(2);
+
+  await createThroughForm(env);
+  const afterMutation = env.w.__list;
+  assert.ok(afterMutation > 1, "the mutation refreshed the list once");
+
+  env.tick();
+  await settle(2);
+  assert.strictEqual(env.w.__list, afterMutation, "no redundant reload for the tab's own write");
+
+  env.change();
+  env.tick();
+  await settle(2);
+  assert.strictEqual(env.w.__list, afterMutation + 1, "the following external change is not swallowed");
+});
+
+// 5. THE RACE: a poll whose answer predates a local mutation must not move the
+//    baseline backwards, and must not trigger a second reload.
+test("a poll in flight while a mutation lands is dropped", async function () {
+  const env = bootSync({ items: [item("a")], gateChanges: true, gateCreate: true });
+  await settle(2);
+  env.resolveChanges("v0"); // the boot seed
+  await settle(2);
+
+  env.tick(); // poll goes out and stays unanswered
+  await settle(1);
+
+  const w = env.w;
+  w.document.getElementById("c-title").value = "New book";
+  w.document.getElementById("c-media-type").value = "book";
+  submit(w, "create-form");
+  await settle(1);
+  env.resolveCreate(); // the mutation lands, and its token becomes the baseline
+  await settle(3);
+
+  const afterMutation = w.__list;
+  assert.ok(afterMutation > 1, "the mutation refreshed the list");
+
+  env.resolveChanges("v0"); // the stale answer for the earlier poll arrives last
+  await settle(3);
+  assert.strictEqual(w.__list, afterMutation, "the stale sample caused no reload");
+
+  env.tick();
+  await settle(1);
+  env.resolveChanges(env.server.token); // "v1": what the mutation already adopted
+  await settle(3);
+  assert.strictEqual(w.__list, afterMutation, "the baseline survived; no reload for a token we already have");
+});
+
+// 6. Two polls must never overlap, or a slow answer could be applied late.
+test("overlapping polls are not issued", async function () {
+  const env = bootSync({ items: [item("a")], gateChanges: true });
+  await settle(2);
+  env.resolveChanges("v0");
+  await settle(2);
+
+  const before = env.w.__changes;
+  env.tick();
+  env.tick();
+  env.tick();
+  await settle(1);
+  assert.strictEqual(env.w.__changes, before + 1, "only one request while another is unanswered");
+
+  env.resolveChanges("v0");
+  await settle(2);
+  env.tick();
+  await settle(1);
+  assert.strictEqual(env.w.__changes, before + 2, "the next tick polls again once the answer lands");
+});
+
+// 7. A failing poll must not throw, must not reload, and must not lose the
+//    baseline it had.
+test("a poll error is survivable and keeps the baseline", async function () {
+  const rejections = [];
+  const onResponse = function (reason) { rejections.push(reason); };
+  process.on("unhandledRejection", onResponse);
+  try {
+    // (a) the request itself fails (network down), from the very first sample
+    const down = bootSync({ items: [item("a")], failChanges: "reject" });
+    await settle(3);
+    down.tick();
+    await settle(3);
+    assert.strictEqual(down.w.__list, 1, "a rejected poll caused no reload");
+    down.stop();
+
+    // (b) a 500 answer after the baseline was seeded
+    const env = bootSync({ items: [item("a")] });
+    await settle(2);
+    const afterBoot = env.w.__list;
+
+    env.fail("bad-gateway");
+    env.tick();
+    await settle(2);
+    assert.strictEqual(env.w.__list, afterBoot, "a failed poll caused no reload");
+
+    env.change(); // an external write lands while the polls are failing
+    env.tick();
+    await settle(2);
+    assert.strictEqual(env.w.__list, afterBoot, "a failing poll does not act on it either");
+
+    env.fail(null); // the wire is back
+    env.tick();
+    await settle(2);
+    // This is the assertion that pins the baseline: were it cleared by the error,
+    // this poll would only re-seed and the list would sit on stale data forever.
+    assert.strictEqual(env.w.__list, afterBoot + 1,
+      "recovery picks up the change that landed during the outage");
+
+    await settle(2);
+    assert.deepStrictEqual(rejections, [], "no poll failure escaped as an unhandled rejection");
+  } finally {
+    process.removeListener("unhandledRejection", onResponse);
+  }
+});
+
+// 8. Each page refreshes what it actually shows.
+test("the tags page reloads the tags table", async function () {
+  const env = bootSync({
+    url: "http://localhost/tags",
+    items: [item("a")],
+    tags: [{ id: "t1", name: "one", item_count: 1 }]
+  });
+  await settle(2);
+  const before = env.w.__tags;
+
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.ok(env.w.__tags > before, "the tags list was re-read");
+  assert.ok(env.w.document.getElementById("tags-body").textContent.indexOf("one") !== -1,
+    "the table still shows the tag");
+});
+
+test("the stats page reloads stats and nothing else", async function () {
+  // The stats template has no list, no tag table and no item view, so only the
+  // stats request may fire when the token moves.
+  const dom = new JSDOM(
+    '<!DOCTYPE html><body><div id="stats-view"></div><div id="toast-container"></div></body>',
+    { runScripts: "outside-only", virtualConsole: quietConsole(), url: "http://localhost/stats" }
+  );
+  const w = dom.window;
+  const server = { token: "v0", writes: 0 };
+  const counts = { list: 0, stats: 0, tags: 0, changes: 0 };
+  w.setInterval = function (fn) { w.__poll = fn; return 7; };
+  w.clearInterval = function () {};
+  w.MediaLink = { UIBase: "", MetaFetch: false };
+  w.MediaLinkToken = function () { return "ml_test"; };
+  w.MediaLinkAPI = {
+    me: function () { return Promise.resolve({ ok: true, data: { subject: "alice" } }); },
+    stats: function () {
+      counts.stats++;
+      return Promise.resolve({ ok: true, data: {
+        total_items: 1, total_tags: 0, by_type: [], by_status: [], by_tag: [],
+        average_rating: 0, rated_items: 0, added_last_7_days: 0, added_last_30_days: 0
+      } });
+    },
+    listItems: function () { counts.list++; return Promise.resolve({ ok: true, data: { items: [] } }); },
+    listTags: function () { counts.tags++; return Promise.resolve({ ok: true, data: [] }); },
+    changes: function () { counts.changes++; return Promise.resolve({ ok: true, data: { token: server.token } }); }
+  };
+  const env = { w: w, stop: function () { w.close(); }, server: server,
+    change: function () { server.token = "v" + (++server.writes); },
+    tick: function () { if (w.__poll) w.__poll(); } };
+  live.push(env);
+
+  w.eval(APP_JS);
+  w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
+  await settle(2);
+
+  const before = counts.stats;
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.ok(counts.stats > before, "the stats page was refreshed");
+  assert.strictEqual(counts.list, 0, "no item list request for a stats-only scope");
+  assert.strictEqual(counts.tags, 0, "no tag request either");
+});
+
+// 9. On the item detail page the open item is re-read, so the fields from the
+//    other tab actually appear.
+test("the detail page re-fetches the open item", async function () {
+  const env = bootSync({ url: "http://localhost/item/a", items: [item("a", { title: "Old" })] });
+  await settle(2);
+  assert.ok(env.w.document.getElementById("item-view").textContent.indexOf("Old") !== -1,
+    "the detail view starts from the cached title");
+
+  const before = env.w.__get;
+  env.server.items[0].title = "Renamed elsewhere";
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.ok(env.w.__get > before, "the open item was re-read");
+  assert.ok(env.w.document.getElementById("item-view").textContent.indexOf("Renamed elsewhere") !== -1,
+    "the detail view shows the value from the other tab");
+});
+
+// 10. No session, no polling: an anonymous tab would only collect 401s.
+test("no poller without a signed-in principal", async function () {
+  const env = bootSync({ authed: false, url: "http://localhost/session" });
+  await settle(3);
+
+  assert.strictEqual(env.w.__poll, null, "no interval was scheduled");
+  assert.strictEqual(env.w.__changes, 0, "and /changes was never called");
+});
+
+// 10b. A plain API token has no subject — /api/v1/me answers
+//      {subject:"", source:"token"} — and that session has to sync too.
+test("the poller starts for a token session with an empty subject", async function () {
+  const env = bootSync({ items: [item("a")], principal: { subject: "", source: "token" } });
+  await settle(2);
+  assert.ok(env.w.__poll, "the poller started without a subject");
+
+  const before = env.w.__list;
+  env.change();
+  env.tick();
+  await settle(2);
+  assert.strictEqual(env.w.__list, before + 1, "and external changes still reload");
+});
+
+// 11. An API client without the endpoint (older build, or a stub in another test)
+//     must leave the app alone rather than start a broken poller.
+test("no poller when the API has no changes endpoint", async function () {
+  const env = bootSync({ withChanges: false, items: [item("a")] });
+  await settle(2);
+
+  assert.strictEqual(env.w.__poll, null, "no interval was scheduled");
+  assert.strictEqual(env.w.document.querySelectorAll(".item-card").length, 1, "the page still rendered");
+});
+
+// 12. Sign-out tears the poller down, and a poll still in flight at that moment
+//     must not refresh a page that no longer has a session.
+test("signing out stops the poller", async function () {
+  const env = bootSync({ items: [item("a")], gateChanges: true });
+  await settle(2);
+  env.resolveChanges("v0"); // the boot seed
+  await settle(2);
+  assert.ok(env.w.__poll, "polling while signed in");
+
+  env.tick(); // leave a request in flight across the teardown
+  await settle(1);
+
+  const drawer = env.w.document.getElementById("drawer-auth");
+  drawer.innerHTML = '<button class="btn btn-small" type="button" data-clear-token>Sign out</button>';
+  click(env.w, drawer.querySelector("[data-clear-token]"));
+  await settle(2);
+
+  assert.strictEqual(env.w.__cleared, 1, "the interval was cleared");
+  assert.strictEqual(env.w.localStorage.getItem("medialink-token"), null, "the token was dropped");
+
+  const before = env.w.__list;
+  env.resolveChanges("v9"); // its answer lands after the tab signed out
+  await settle(2);
+  assert.strictEqual(env.w.__list, before, "a late answer cannot refresh a signed-out page");
+});
+
+(async function () {
+  console.log("cross-tab change sync behavioral tests:");
+  for (const [name, fn] of tests) {
+    try {
+      await fn();
+      console.log("  ok - " + name);
+    } catch (e) {
+      console.error("  FAIL - " + name);
+      console.error(e);
+      process.exitCode = 1;
+    } finally {
+      while (live.length) live.pop().stop();
+    }
+  }
+  console.log("done.");
+})().catch(function (err) {
+  console.error(err);
+  process.exitCode = 1;
+});

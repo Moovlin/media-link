@@ -14,5 +14,12 @@ SQLite dialect migrations, embedded by `../embed.go` and applied at startup by
 - `api_tokens` (unique token_hash, display prefix, subject, JSON scopes,
   created/last-used/revoked timestamps).
 
+`0003_tags_updated_at.up.sql` adds `tags.updated_at` (TEXT, `NOT NULL DEFAULT ''`,
+backfilled from `created_at`) plus `idx_tags_updated_at` on `tags(updated_at DESC)`.
+The column is what lets a tag *rename* move the cross-tab change token; the index keeps
+`MAX(updated_at)` an index seek.
+
 Timestamps are RFC3339Nano UTC TEXT. Add new versions here in lockstep with the
 Postgres migration directory.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

@@ -71,6 +71,9 @@ func New(
 	protected.HandleFunc("DELETE /api/v1/tags/{id}", h.DeleteTag)
 	protected.HandleFunc("POST /api/v1/metadata/fetch", h.FetchMetadata)
 	protected.HandleFunc("GET /api/v1/me", h.Me)
+	// Polled by every open tab so a write in one of them refreshes the others.
+	// It is a GET, so the CSRF guard on this mux does not apply to it.
+	protected.HandleFunc("GET /api/v1/changes", h.Changes)
 
 	statsHandler := http.HandlerFunc(h.GetStats)
 	if cfg.StatsPublic {

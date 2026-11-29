@@ -157,7 +157,7 @@ func TestOIDCEndToEndFlow(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{
 		DBDriver:             "sqlite",
-		DBDSN:                filepath.Join(t.TempDir(), "test.db"),
+		DBDSN:                filepath.Join(tempDir(t), "test.db"),
 		AuthStrategies:       []string{"token", "oidc"},
 		MetadataFetchEnabled: false,
 		MetadataFetchTimeout: time.Second,

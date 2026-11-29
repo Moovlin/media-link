@@ -28,7 +28,7 @@ func metadataTestConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		DBDriver:                   "sqlite",
-		DBDSN:                      filepath.Join(t.TempDir(), "test.db"),
+		DBDSN:                      filepath.Join(tempDir(t), "test.db"),
 		AuthStrategies:             []string{"token"},
 		MetadataFetchEnabled:       true,
 		MetadataFetchTimeout:       time.Second,

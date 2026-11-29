@@ -39,6 +39,11 @@ type Store interface {
 	TouchSession(ctx context.Context, id string, at time.Time) error
 
 	Stats(ctx context.Context) (*model.Stats, error)
+
+	// ChangeToken returns a token that changes whenever an item or a tag is
+	// created, updated, renamed or deleted. Clients poll it so that a write in
+	// one browser tab can be picked up by the others.
+	ChangeToken(ctx context.Context) (string, error)
 }
 
 // ErrNotFound is returned when a requested row does not exist.

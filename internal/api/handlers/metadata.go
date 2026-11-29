@@ -58,6 +58,10 @@ func (h *Handler) FetchMetadata(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, "save metadata", err)
 		return
 	}
+	// Saving metadata onto an item is a write, so it carries the change token
+	// like the item endpoints do: the UI applies it in place and must not have
+	// its own thumbnail fetch come back as an external change.
+	h.stampChangeToken(w, r)
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
