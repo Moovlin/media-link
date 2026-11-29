@@ -30,3 +30,5 @@ credential mechanism.
   optional auth and CSRF tests.
 
 Only the hash and prefix are ever stored; never log or persist raw tokens.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

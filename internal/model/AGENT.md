@@ -17,3 +17,5 @@ RFC3339Nano strings in UTC so both SQLite and Postgres can store them as TEXT.
 
 Changes to these structs ripple through `dto`, `sqlstore`, handlers and the UI,
 so update all layers together (e.g. `tag_ids` was added for the item editor).
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

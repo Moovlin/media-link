@@ -8,3 +8,5 @@ and `file:` URIs), opens the DB, limits it to one connection (avoids
 `foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000`.
 
 Schema creation is not done here — `store/opener` runs the embedded migrations.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

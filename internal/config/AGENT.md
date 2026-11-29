@@ -21,3 +21,5 @@ variables. `Load()` applies defaults, parses typed values and calls `validate()`
 
 Every new setting must be read here (with a `MEDIALINK_` prefix) and documented
 in the root README.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

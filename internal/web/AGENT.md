@@ -20,3 +20,5 @@ never depends on how the principal was obtained — token, proxy header or OIDC
 session — because identity comes from `/api/v1/me`. When OIDC is enabled the
 session page and header show a "Sign in with Pocket ID" button and a logout
 action.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

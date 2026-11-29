@@ -32,3 +32,5 @@ media type, embed URL and the extraction `source`. No API keys required.
 
 Fetching is gated by `MEDIALINK_METADATA_FETCH_ENABLED`; on-create enrichment is
 opt-in via `MEDIALINK_METADATA_FETCH_ON_CREATE` (handled in `api/handlers`).
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

@@ -20,3 +20,5 @@ Native OIDC relying party for passkey sign-in (authorization code + PKCE).
 
 Failures never fall back to unverified identity: invalid state, nonce or ID
 token signature abort the login before a session is created.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

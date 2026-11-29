@@ -9,3 +9,5 @@ database so bad credentials surface immediately (closing the pool on failure).
 
 The DSN is assembled and password-redacted by `internal/config`; migrations are
 run by `store/opener`, not here.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

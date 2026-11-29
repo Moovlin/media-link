@@ -18,3 +18,5 @@ entry-point block named after the page (`index`, `item`, `tags`, `stats`,
 `internal/web/web.go` executes these by `{{define}}` name, not file name. Pages
 are mostly empty shells: `app.js` populates them from the API. Element IDs are
 the contract between templates and `app.js` — change them together.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

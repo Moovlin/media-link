@@ -16,3 +16,5 @@ The `main` package and sole entrypoint of the binary (`main.go`).
 
 `Version` for `/version` is injected here indirectly through
 `internal/api.Version` via `-ldflags` in the Makefile/Dockerfile.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

@@ -13,3 +13,5 @@ Small HTTP helpers shared by the API and auth layers.
 
 Keep response/error formatting consistent by routing through these helpers
 instead of writing JSON directly in handlers.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

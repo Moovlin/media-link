@@ -508,6 +508,8 @@ internal/oidc/            OIDC client: discovery, PKCE, ID token verification
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
 docs/auth.md              Full passkey/OIDC deployment and verification guide
+docs/ideas/               Feature ideas, one file per idea, by time window
 ```
 
-See `PLAN.md` for the original implementation plan and design decisions.
+See `PLAN.md` for the original implementation plan and design decisions, and
+`docs/ideas/README.md` for the feature ideas backlog.

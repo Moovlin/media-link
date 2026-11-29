@@ -19,3 +19,5 @@ create/replace/patch share the same checks.
 
 When adding a field to the item API, update the request structs here **and** the
 corresponding validation + handler + store changes.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

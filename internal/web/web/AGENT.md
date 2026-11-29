@@ -12,3 +12,5 @@ Note: `layout.html` references `/static/css/htmx.min.css`, which is not present
 in this tree (only `app.css` exists); harmless but worth knowing if you touch
 the static pipeline. This directory must not be added to `.dockerignore` —
 `go:embed` reads it at build time.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

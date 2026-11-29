@@ -16,3 +16,5 @@ filter). Scroll-driven card animation (`animation-timeline: view()`) is
 feature-gated behind `@supports`. Keep new styles token-based and consistent with
 the `.btn`, `.badge`, `.chip`, `.modal-overlay` and `.toast` classes used by the
 templates and `app.js`.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

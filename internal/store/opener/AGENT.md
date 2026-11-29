@@ -13,3 +13,5 @@ Single factory used by the CLI and server to obtain a ready `store.Store`.
 
 Any error (ping or migration) closes the DB before returning. Using `opener.Open`
 instead of constructing a store directly guarantees migrations have been applied.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

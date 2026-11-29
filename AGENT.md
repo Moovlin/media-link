@@ -25,6 +25,18 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 - `migrations/` — embedded, versioned SQL for both dialects.
 - `bin/` and `data/` — generated build output and runtime SQLite DB (gitignored).
 
+## Temporary files
+
+Any scratch, intermediate or short-lived artifact that only needs to exist for
+the duration of a task (temp databases, downloaded fixtures, scratch scripts,
+logs, build intermediates) belongs under `/tmp/media-link/`, never elsewhere
+in the filesystem — not in the repository, not in `bin/`, not in `data/`, and
+not in a bare `/tmp/<something-else>` path. Create the directory if it does
+not exist and clean up what you no longer need when the task ends.
+
+Persistent, user-facing state (the runtime SQLite DB in `data/`, the built
+binary in `bin/`) stays where it is; the rule covers temporary usage only.
+
 ## Working on this repo
 
 - Build/test: `make build`, `make test`, `make vet`, `make fmt`, `make tidy`.
@@ -43,4 +55,5 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 - Deployment: `compose.yaml` (default), `compose.postgres.yaml` (opt-in
   Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher); docs in
   `README.md` / `PLAN.md` / `PLAN_WEBUI.md`; passkey/OIDC setup, security and
-  verification in `docs/auth.md`; secret-free env template in `.env.example`.
+  verification in `docs/auth.md`; feature ideas in `docs/ideas/` (one file per
+  idea, grouped by time window); secret-free env template in `.env.example`.

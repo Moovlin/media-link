@@ -28,3 +28,5 @@ Packages:
 - `web/` — server-rendered UI handler and embedded assets.
 
 Tests are colocated as `*_test.go` files; run them all with `make test`.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

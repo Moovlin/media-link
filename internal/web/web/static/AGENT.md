@@ -13,3 +13,5 @@ Browser assets embedded into the binary and served at `/static/*` by
 Any asset added here is automatically embedded and publicly accessible; keep it
 free of secrets and keep paths absolute (`/static/...`) so they work under a
 configured UI base path.
+
+Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.
