@@ -9,10 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/media-link/media-link/internal/model"
@@ -887,4 +890,415 @@ func (s *SQLStore) ChangeToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("change token: %w", err)
 	}
 	return fmt.Sprintf("i:%d:%s|t:%d:%s", itemCount, itemUpdated, tagCount, tagUpdated), nil
+}
+
+// Suggestion signal weights. Host is the strongest single signal, media type
+// is always applicable, co-occurrence refines the signal when the item already
+// has tags, and text overlap is the weakest, noisiest signal.
+const (
+	weightTypeMatch = 3.0 // same media type
+	weightHostMatch = 4.0 // same URL host (stronger than the media type)
+	weightCoTag     = 2.0 // shares a tag with the item
+	weightText      = 1.0 // similar wording
+
+	minTextOverlap = 0.1
+	maxTextTokens  = 10
+	candidateLimit = 500
+	minTagSupport  = 2
+	maxSuggestions = 4
+)
+
+var stopwords = map[string]bool{
+	"the": true, "a": true, "an": true, "and": true, "or": true, "but": true,
+	"in": true, "on": true, "at": true, "to": true, "for": true, "of": true,
+	"with": true, "by": true, "is": true, "are": true, "was": true, "were": true,
+	"be": true, "been": true, "being": true, "have": true, "has": true, "had": true,
+	"do": true, "does": true, "did": true, "will": true, "would": true, "could": true,
+	"should": true, "may": true, "might": true, "can": true, "this": true, "that": true,
+	"these": true, "those": true, "i": true, "you": true, "he": true, "she": true,
+	"it": true, "we": true, "they": true, "my": true, "your": true, "his": true,
+	"her": true, "its": true, "our": true, "their": true,
+}
+
+// deriveHost extracts the normalized host from an item URL. It strips the
+// port, lowercases the result, and removes a leading "www." so that URLs
+// written with or without it share the same host signal.
+func deriveHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return ""
+	}
+	return strings.TrimPrefix(host, "www.")
+}
+
+// tokenize extracts lowercase alphanumeric tokens from text, dropping tokens
+// shorter than three runes and a small set of English stopwords.
+func tokenize(text string) map[string]bool {
+	tokens := make(map[string]bool)
+	var buf strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			buf.WriteRune(r)
+			continue
+		}
+		if buf.Len() > 0 {
+			flushToken(buf.String(), tokens)
+			buf.Reset()
+		}
+	}
+	if buf.Len() > 0 {
+		flushToken(buf.String(), tokens)
+	}
+	return tokens
+}
+
+func flushToken(token string, out map[string]bool) {
+	if utf8.RuneCountInString(token) < 3 {
+		return
+	}
+	if stopwords[token] {
+		return
+	}
+	out[token] = true
+}
+
+func jaccardOverlap(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	intersection := 0
+	for t := range a {
+		if b[t] {
+			intersection++
+		}
+	}
+	union := len(a) + len(b) - intersection
+	if union == 0 {
+		return 0
+	}
+	return float64(intersection) / float64(union)
+}
+
+// hostLikePatterns returns the URL-prefix patterns that match the given host
+// with either scheme and with or without a leading "www.". The host is not
+// stored as a separate column, so we use a portable LIKE prefix match against
+// the raw url column instead of dialect-specific string functions.
+//
+// Two details matter for portability:
+//
+//   - The url column is compared with LOWER(...), because SQLite's LIKE is
+//     case-insensitive for ASCII but Postgres's is not. Without the LOWER the
+//     host signal would silently stop working on Postgres for any URL stored
+//     with an uppercase host.
+//   - Each pattern is matched with a trailing "/%" *or* an exact match, so a
+//     URL with no path at all ("https://youtube.com") still counts. The exact
+//     match is written as a separate OR arm rather than as a second pattern
+//     because "https://youtube.com" is a prefix of "https://youtube.com/x" and
+//     the wildcard form cannot express both.
+func hostLikePatterns(host string) []string {
+	escaped := escapeLike(host)
+	patterns := make([]string, 0, 8)
+	for _, scheme := range []string{"http://", "https://"} {
+		for _, prefix := range []string{"", "www."} {
+			base := scheme + prefix + escaped
+			patterns = append(patterns, base+"/%")
+			patterns = append(patterns, base)
+		}
+	}
+	return patterns
+}
+
+// SuggestTags proposes tags for an item based on the tags of similar items.
+// The returned TagSuggestions also carries the number of distinct similar
+// items that contributed, so the UI can report how strong the signal was.
+func (s *SQLStore) SuggestTags(ctx context.Context, item *model.Item) (*model.TagSuggestions, error) {
+	if item == nil {
+		item = &model.Item{}
+	}
+
+	candidates := make(map[string]float64)
+
+	if err := s.addTypeHostCandidates(ctx, item, candidates); err != nil {
+		return nil, fmt.Errorf("type/host candidates: %w", err)
+	}
+	if err := s.addCoTagCandidates(ctx, item, candidates); err != nil {
+		return nil, fmt.Errorf("co-tag candidates: %w", err)
+	}
+	if err := s.addTextCandidates(ctx, item, candidates); err != nil {
+		return nil, fmt.Errorf("text candidates: %w", err)
+	}
+
+	out := &model.TagSuggestions{
+		Suggestions: []model.TagSuggestion{},
+		BasedOn:     len(candidates),
+	}
+
+	if len(candidates) == 0 {
+		return out, nil
+	}
+
+	candidateIDs := make([]string, 0, len(candidates))
+	for id := range candidates {
+		candidateIDs = append(candidateIDs, id)
+	}
+
+	tagRows, err := s.loadTags(ctx, candidateIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load candidate tags: %w", err)
+	}
+
+	existing := make(map[string]bool)
+	for _, t := range item.Tags {
+		existing[normalizeTag(t)] = true
+	}
+
+	type tagAgg struct {
+		score   float64
+		basedOn int
+	}
+	scores := make(map[string]*tagAgg)
+
+	for id, weight := range candidates {
+		row := tagRows[id]
+		if row == nil {
+			continue
+		}
+		for _, name := range row.Names {
+			if existing[name] {
+				continue
+			}
+			agg, ok := scores[name]
+			if !ok {
+				agg = &tagAgg{}
+				scores[name] = agg
+			}
+			agg.score += weight
+			agg.basedOn++
+		}
+	}
+
+	result := make([]model.TagSuggestion, 0, len(scores))
+	for name, agg := range scores {
+		if agg.basedOn < minTagSupport {
+			continue
+		}
+		result = append(result, model.TagSuggestion{
+			Name:    name,
+			Score:   agg.score,
+			BasedOn: agg.basedOn,
+		})
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Score != result[j].Score {
+			return result[i].Score > result[j].Score
+		}
+		return result[i].Name < result[j].Name
+	})
+
+	if len(result) > maxSuggestions {
+		result = result[:maxSuggestions]
+	}
+	out.Suggestions = result
+	return out, nil
+}
+
+// addTypeHostCandidates finds items that share the item's media type or URL
+// host and assigns the combined type/host weights.
+func (s *SQLStore) addTypeHostCandidates(ctx context.Context, item *model.Item, out map[string]float64) error {
+	host := deriveHost(item.URL)
+	hasType := strings.TrimSpace(item.MediaType) != ""
+	if !hasType && host == "" {
+		return nil
+	}
+
+	hostPatterns := hostLikePatterns(host)
+	// The url column is lowercased on both sides of the comparison: the
+	// patterns are lowercase, SQLite's LIKE ignores case but Postgres's does
+	// not, so without LOWER the host signal would only work on SQLite.
+	hostCondition := "(" + strings.Repeat("LOWER(url) LIKE ? ESCAPE '\\' OR ", len(hostPatterns))
+	hostCondition = strings.TrimSuffix(hostCondition, " OR ") + ")"
+
+	var typeCase, hostCase string
+	var args []any
+
+	if hasType {
+		typeCase = "CASE WHEN i.media_type = ? THEN 1 ELSE 0 END"
+		args = append(args, item.MediaType)
+	} else {
+		typeCase = "0"
+	}
+
+	if host != "" {
+		hostCase = "CASE WHEN " + hostCondition + " THEN 1 ELSE 0 END"
+		for _, p := range hostPatterns {
+			args = append(args, p)
+		}
+	} else {
+		hostCase = "0"
+	}
+
+	var conditions []string
+	if hasType {
+		conditions = append(conditions, "i.media_type = ?")
+	}
+	if host != "" {
+		conditions = append(conditions, hostCondition)
+	}
+	if len(conditions) == 0 {
+		return nil
+	}
+
+	query := fmt.Sprintf(`SELECT i.id, %s AS type_match, %s AS host_match
+		FROM media_items i
+		WHERE i.id != ? AND (%s)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`, typeCase, hostCase, strings.Join(conditions, " OR "))
+
+	// Arguments must match the order of ? placeholders in the final query:
+	// SELECT type/host cases, WHERE id exclusion, WHERE conditions, LIMIT.
+	args = append(args, item.ID)
+	if hasType {
+		args = append(args, item.MediaType)
+	}
+	if host != "" {
+		for _, p := range hostPatterns {
+			args = append(args, p)
+		}
+	}
+	args = append(args, candidateLimit)
+
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var typeMatch, hostMatch int
+		if err := rows.Scan(&id, &typeMatch, &hostMatch); err != nil {
+			return err
+		}
+		weight := 0.0
+		if typeMatch != 0 {
+			weight += weightTypeMatch
+		}
+		if hostMatch != 0 {
+			weight += weightHostMatch
+		}
+		out[id] += weight
+	}
+	return rows.Err()
+}
+
+// addCoTagCandidates finds items that share at least one tag with the item.
+func (s *SQLStore) addCoTagCandidates(ctx context.Context, item *model.Item, out map[string]float64) error {
+	if len(item.Tags) == 0 {
+		return nil
+	}
+
+	tags := make([]string, 0, len(item.Tags))
+	for _, t := range item.Tags {
+		n := normalizeTag(t)
+		if n != "" {
+			tags = append(tags, n)
+		}
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+
+	placeholders, inArgs := inClause(tags)
+	args := append([]any{item.ID}, inArgs...)
+	args = append(args, candidateLimit)
+
+	query := fmt.Sprintf(`SELECT DISTINCT i.id
+		FROM media_items i
+		WHERE i.id != ? AND EXISTS (
+			SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+			WHERE mt.media_item_id = i.id AND t.name IN (%s)
+		)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`, placeholders)
+
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		out[id] += weightCoTag
+	}
+	return rows.Err()
+}
+
+// addTextCandidates finds items whose title/description/notes overlap the
+// item's tokens and assigns the text weight to those with a Jaccard overlap
+// above the minimum threshold.
+func (s *SQLStore) addTextCandidates(ctx context.Context, item *model.Item, out map[string]float64) error {
+	itemTokens := tokenize(item.Title + " " + item.Description + " " + item.Notes)
+	if len(itemTokens) == 0 {
+		return nil
+	}
+
+	selected := selectTokens(itemTokens, maxTextTokens)
+
+	var conditions []string
+	var args []any
+	for _, t := range selected {
+		like := "%" + escapeLike(t) + "%"
+		conditions = append(conditions,
+			"(LOWER(i.title) LIKE ? ESCAPE '\\' OR LOWER(i.description) LIKE ? ESCAPE '\\' OR LOWER(i.notes) LIKE ? ESCAPE '\\')")
+		args = append(args, like, like, like)
+	}
+
+	query := fmt.Sprintf(`SELECT DISTINCT i.id, i.title, i.description, i.notes
+		FROM media_items i
+		WHERE i.id != ? AND (%s)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`, strings.Join(conditions, " OR "))
+
+	args = append([]any{item.ID}, args...)
+	args = append(args, candidateLimit)
+
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title, description, notes string
+		if err := rows.Scan(&id, &title, &description, &notes); err != nil {
+			return err
+		}
+		candidateTokens := tokenize(title + " " + description + " " + notes)
+		if jaccardOverlap(itemTokens, candidateTokens) >= minTextOverlap {
+			out[id] += weightText
+		}
+	}
+	return rows.Err()
+}
+
+// selectTokens returns up to n tokens from the set in deterministic order.
+func selectTokens(tokens map[string]bool, n int) []string {
+	selected := make([]string, 0, len(tokens))
+	for t := range tokens {
+		selected = append(selected, t)
+	}
+	sort.Strings(selected)
+	if len(selected) > n {
+		selected = selected[:n]
+	}
+	return selected
 }

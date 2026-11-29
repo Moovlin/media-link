@@ -8,7 +8,7 @@ separate file with its own goal, shape, open questions and rough size.
 | Idea | Size | File |
 |---|---|---|
 | Inbox feed with fast tag editing | 3–5 days | [short-term/inbox-feed.md](short-term/inbox-feed.md) |
-| Tag auto-suggestion in the UI | 2–3 days | [short-term/tag-auto-suggestion.md](short-term/tag-auto-suggestion.md) |
+| Tag auto-suggestion in the UI | 2–3 days | [short-term/tag-auto-suggestion.md](short-term/tag-auto-suggestion.md) — **implemented** |
 | Auto-tag on create | 1–2 days | [short-term/auto-tag-on-create.md](short-term/auto-tag-on-create.md) |
 | Random item based on filters | 1–2 days | [short-term/random-item.md](short-term/random-item.md) |
 | Token sessions show as signed out | a few hours | [short-term/token-session-signed-out.md](short-term/token-session-signed-out.md) |
@@ -36,7 +36,8 @@ The five short-term ideas are independent except for one dependency:
 
 - **Auto-tag on create reuses the similarity signal from tag auto-suggestion.**
   Building auto-suggestion first is therefore the cheaper path; the reverse
-  order means writing the similarity query twice.
+  order means writing the similarity query twice. Tag auto-suggestion is now
+  implemented, so `store.SuggestTags` is the signal auto-tagging should reuse.
 - Inbox feed and tag auto-suggestion both touch the tag picker. Doing them
   together is cheaper than separately, because the picker is factored out
   once rather than twice.

@@ -3,6 +3,7 @@ package sqlstore_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,5 +259,269 @@ func TestTagsUpdatedAtIndexExists(t *testing.T) {
 	}
 	if err == sql.ErrNoRows {
 		t.Fatal("idx_tags_updated_at is missing from the tags table")
+	}
+}
+
+// makeItem is a helper that creates a fully populated item for suggestion
+// tests. Fields left empty get sensible defaults from CreateItem.
+func makeItem(st *sqlstore.SQLStore, title, itemURL, mediaType string, tags []string) *model.Item {
+	item := &model.Item{
+		Title:     title,
+		URL:       itemURL,
+		MediaType: mediaType,
+		Tags:      tags,
+	}
+	if err := st.CreateItem(context.Background(), item); err != nil {
+		panic(err)
+	}
+	return item
+}
+
+func TestSuggestTagsSameMediaType(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "article", nil)
+	makeItem(st, "a", "https://example.com/a", "article", []string{"tech"})
+	makeItem(st, "b", "https://example.com/b", "article", []string{"tech"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 1 {
+		t.Fatalf("suggestions = %+v, want 1", suggestions)
+	}
+	if suggestions[0].Name != "tech" {
+		t.Errorf("name = %q, want tech", suggestions[0].Name)
+	}
+	if suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", suggestions[0].BasedOn)
+	}
+	if result.BasedOn != 2 {
+		t.Errorf("top-level based_on = %d, want 2", result.BasedOn)
+	}
+}
+
+func TestSuggestTagsMinimumSupport(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "article", nil)
+	makeItem(st, "a", "https://example.com/a", "article", []string{"rare"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 0 {
+		t.Fatalf("suggestions = %+v, want empty", suggestions)
+	}
+}
+
+func TestSuggestTagsExcludesExistingTags(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "article", []string{"tech"})
+	makeItem(st, "a", "https://example.com/a", "article", []string{"tech", "news"})
+	makeItem(st, "b", "https://example.com/b", "article", []string{"news"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 1 || suggestions[0].Name != "news" {
+		t.Fatalf("suggestions = %+v, want [news]", suggestions)
+	}
+}
+
+func TestSuggestTagsCapsAtFour(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "article", nil)
+	for i := 1; i <= 5; i++ {
+		tag := fmt.Sprintf("t%d", i)
+		makeItem(st, fmt.Sprintf("a%d", i), "https://example.com/"+tag, "article", []string{tag})
+		makeItem(st, fmt.Sprintf("b%d", i), "https://example.com/b"+tag, "article", []string{tag})
+	}
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 4 {
+		t.Fatalf("len(suggestions) = %d, want 4", len(suggestions))
+	}
+}
+
+func TestSuggestTagsOrdering(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/target", "video", nil)
+	makeItem(st, "a", "https://youtube.com/a", "video", []string{"tech"})
+	makeItem(st, "b", "https://youtube.com/b", "video", []string{"tech"})
+	makeItem(st, "c", "https://youtube.com/c", "video", []string{"fun"})
+	makeItem(st, "d", "https://vimeo.com/d", "video", []string{"fun"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 2 {
+		t.Fatalf("suggestions = %+v, want 2", suggestions)
+	}
+	if suggestions[0].Name != "tech" {
+		t.Errorf("first = %q, want tech", suggestions[0].Name)
+	}
+	if suggestions[1].Name != "fun" {
+		t.Errorf("second = %q, want fun", suggestions[1].Name)
+	}
+	if suggestions[0].Score <= suggestions[1].Score {
+		t.Errorf("scores not descending: %v then %v", suggestions[0].Score, suggestions[1].Score)
+	}
+}
+
+func TestSuggestTagsNoSimilarItems(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "article", nil)
+	makeItem(st, "other", "https://example.com/other", "book", []string{"x"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if suggestions == nil {
+		t.Fatal("suggestions is nil, want empty slice")
+	}
+	if len(suggestions) != 0 {
+		t.Fatalf("suggestions = %+v, want empty", suggestions)
+	}
+}
+
+func TestSuggestTagsHostSignal(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/target", "video", nil)
+	makeItem(st, "a", "https://youtube.com/a", "book", []string{"yt"})
+	makeItem(st, "b", "https://youtube.com/b", "book", []string{"yt"})
+	makeItem(st, "c", "https://vimeo.com/c", "book", []string{"vimeo"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 1 || suggestions[0].Name != "yt" {
+		t.Fatalf("suggestions = %+v, want [yt]", suggestions)
+	}
+	if suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", suggestions[0].BasedOn)
+	}
+}
+
+func TestSuggestTagsCoOccurrence(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://a.com/target", "book", []string{"shared"})
+	makeItem(st, "a", "https://b.com/a", "article", []string{"shared", "co"})
+	makeItem(st, "b", "https://c.com/b", "movie", []string{"shared", "co"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 1 || suggestions[0].Name != "co" {
+		t.Fatalf("suggestions = %+v, want [co]", suggestions)
+	}
+	if suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", suggestions[0].BasedOn)
+	}
+}
+
+func TestSuggestTagsTextSimilarity(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "golang concurrency patterns", "https://a.com/target", "article", nil)
+	makeItem(st, "golang concurrency best practices", "https://b.com/a", "book", []string{"go"})
+	makeItem(st, "golang concurrency advanced guide", "https://c.com/b", "movie", []string{"go"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	suggestions := result.Suggestions
+	if len(suggestions) != 1 || suggestions[0].Name != "go" {
+		t.Fatalf("suggestions = %+v, want [go]", suggestions)
+	}
+}
+
+// TestSuggestTagsHostCaseInsensitive pins the host signal against a URL whose
+// host is stored with uppercase letters.
+//
+// The host patterns are lowercase, SQLite's LIKE ignores case but Postgres's
+// does not, so the query has to lowercase the url column itself. Without that
+// the host signal silently stops working on Postgres.
+func TestSuggestTagsHostCaseInsensitive(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	makeItem(st, "target", "https://example.com/target", "video", nil)
+	makeItem(st, "upper", "https://YouTube.com/a", "video", []string{"yt"})
+	makeItem(st, "lower", "https://youtube.com/b", "video", []string{"yt"})
+
+	result, err := st.SuggestTags(ctx, makeItem(st, "t2", "https://example.com/t2", "video", nil))
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	// The uppercase-host item must be found too, so the tag is supported by 2.
+	var yt *model.TagSuggestion
+	for i := range result.Suggestions {
+		if result.Suggestions[i].Name == "yt" {
+			yt = &result.Suggestions[i]
+		}
+	}
+	if yt == nil {
+		t.Fatalf("suggestions = %+v, want yt", result.Suggestions)
+	}
+	if yt.BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2 (the uppercase host must count too)", yt.BasedOn)
+	}
+}
+
+// TestSuggestTagsHostWithoutPath pins the host signal for a URL that has no
+// path at all ("https://youtube.com"). The wildcard form of the pattern
+// ("https://youtube.com/%") does not match it, so the exact form has to.
+func TestSuggestTagsHostWithoutPath(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://example.com/target", "video", nil)
+	makeItem(st, "nopath", "https://youtube.com", "video", []string{"yt"})
+	makeItem(st, "other", "https://youtube.com/x", "video", []string{"yt"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "yt" {
+		t.Fatalf("suggestions = %+v, want [yt]", result.Suggestions)
+	}
+	if result.Suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", result.Suggestions[0].BasedOn)
 	}
 }

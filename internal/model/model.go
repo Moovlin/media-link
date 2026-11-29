@@ -35,6 +35,21 @@ type TagWithCount struct {
 	ItemCount int `json:"item_count"`
 }
 
+// TagSuggestion is a tag proposed for an item, derived from the tags of
+// similar items.
+type TagSuggestion struct {
+	Name    string  `json:"name"`
+	Score   float64 `json:"score"`
+	BasedOn int     `json:"based_on"`
+}
+
+// TagSuggestions is the result of a suggestion query: the proposed tags and
+// the number of similar items that contributed to them.
+type TagSuggestions struct {
+	Suggestions []TagSuggestion `json:"suggestions"`
+	BasedOn     int             `json:"based_on"`
+}
+
 // Token is an API credential. TokenHash is never serialized.
 type Token struct {
 	ID         string   `json:"id"`

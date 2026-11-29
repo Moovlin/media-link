@@ -2,6 +2,9 @@
 
 **Window:** Short term
 **Rough size:** 2–3 days
+**Status:** Implemented — signals (a) + (b) + (c), weighted support scoring,
+min support 2, cap 4, in both the edit and create modals. See
+[What was built](#what-was-built) at the end.
 
 ## Goal
 
@@ -30,6 +33,10 @@ either is well beyond short-term scope. Three options fit the existing stack:
 cheap second pass because it is a single aggregate query over data that already
 exists, and treat **(c)** as out of scope.
 
+> **Decided:** all three signals are implemented. (a) is the primary signal
+> (`media_type` always, host as a tiebreaker), (b) is the second signal, and (c)
+> is the third signal with the lowest weight.
+
 ## Where the suggestion is computed
 
 - **Client-side.** The UI already loads the full tag list (`GET /api/v1/tags`,
@@ -45,37 +52,67 @@ Proposed endpoint:
 
 ```
 GET /api/v1/items/{id}/tag-suggestions
-→ { "suggestions": ["tech", "watch-later"], "based_on": 7 }
+→ { "suggestions": [{"name":"tech","score":8,"based_on":2}], "based_on": 3 }
 ```
 
 `based_on` is how many similar items contributed, so the UI can say "based on 7
-similar items" and suppress weak suggestions.
+similar items" and suppress weak suggestions. Each suggestion carries its own
+`based_on` (how many similar items carried that tag), its `name` and its
+`score`.
+
+A second endpoint serves the create modal, where there is no item yet:
+
+```
+GET /api/v1/tag-suggestions?url=https://youtube.com/x&type=youtube_video
+→ { "suggestions": [...], "based_on": 3 }
+```
+
+Both `url` and `type` are optional. A missing or unparseable URL is not an
+error — it simply contributes no host signal, and the endpoint answers `200`
+with an empty `suggestions` list.
 
 ## Shape
 
 | Area | Change |
 |---|---|
-| Model | `model.TagSuggestion{ Name string; Score float64; BasedOn int }` in `internal/model/model.go`. |
-| Store | New `store.Store` method, e.g. `SuggestTags(ctx, item) ([]model.TagSuggestion, error)`, implemented in `internal/store/sqlstore/store.go` as an aggregate over `media_tags` joined to `media_items` filtered by host and/or `media_type`. |
-| API | New handler in `internal/api/handlers/` (e.g. `suggestions.go`) + a route in `internal/api/server.go`. |
+| Model | `model.TagSuggestion{ Name string; Score float64; BasedOn int }` and `model.TagSuggestions{ Suggestions []TagSuggestion; BasedOn int }` in `internal/model/model.go`. |
+| Store | New `store.Store` method, `SuggestTags(ctx, item) (*model.TagSuggestions, error)`, implemented in `internal/store/sqlstore/store.go` as an aggregate over `media_tags` joined to `media_items` filtered by host and/or `media_type`. |
+| API | New handler in `internal/api/handlers/suggestions.go` + two routes in `internal/api/server.go`. |
 | UI | In the edit modal, below the tag picker: a row of suggested tag chips; clicking one toggles it into the picker. Same for the create modal. |
 | Tests | Store test asserting suggestions come back for a seeded item; handler test for the endpoint shape; JS test asserting a clicked suggestion lands in the tag picker. |
 
 ## Open questions
 
-1. Host-based, `media_type`-based, or both? (Recommend: `media_type` always,
-   host as a tiebreaker when the item has a URL.)
-2. How many suggestions at once? Recommend 5.
-3. Is there a minimum support threshold — e.g. a tag must appear on at least 2
-   similar items to be suggested? Recommend yes; otherwise one-off tags get
-   suggested.
-4. Should suggestions appear on the create modal too, or only when editing an
-   existing item? On create there is no item yet, so the host is the only
-   similarity signal — recommend showing them only in the edit modal at first,
-   since the create flow already has metadata auto-fill to lean on.
-5. Does accepting a suggestion write immediately, or is it just a prefill for
-   the normal save? Recommend prefill only — the save path stays the single
-   write.
+All five were decided during implementation. The answers are recorded here so
+the next reader does not re-derive them.
+
+1. Host-based, `media_type`-based, or both? **Both.** `media_type` always
+   applies (every item has one); the host refines the signal when the item has
+   a URL.
+2. How many suggestions at once? **4.**
+3. Is there a minimum support threshold? **Yes — 2.** A tag must be carried by
+   at least 2 similar items, counted across all signals, to be suggested.
+4. Should suggestions appear on the create modal too? **Yes.** The create modal
+   has no item yet, so the signal there is the typed URL's host plus the
+   selected media type, fetched live as the URL is typed.
+5. Does accepting a suggestion write immediately, or is it a prefill? **Prefill
+   only** — the save path stays the single write.
+
+## Ranking
+
+Signals contribute weighted support to a tag's score:
+
+| Signal | Weight |
+|---|---|
+| Same URL host | 4 |
+| Same `media_type` | 3 |
+| Shares a tag with the item (co-occurrence) | 2 |
+| Similar wording (Jaccard overlap over title/description/notes tokens) | 1 |
+
+An item that matches several signals contributes the sum of the applicable
+weights to each tag it carries. Tags are then filtered by the minimum support
+of 2, sorted by score descending and then by name ascending, and capped at 4.
+A tag the item already carries is never suggested.
 
 ## Notes from the codebase
 
@@ -90,3 +127,42 @@ similar items" and suppress weak suggestions.
   (dialect-specific) or deriving the host in Go and passing it as a filter
   parameter. The Go-side derivation is simpler and portable across both
   dialects.
+
+## What was built
+
+All three similarity signals, with the decisions above.
+
+- **Signals.** `(a)` same host / `media_type`, `(b)` tag co-occurrence, `(c)`
+  Jaccard overlap over the tokens of title, description and notes. The host is
+  derived in Go (`url.Hostname()`, lowercased, `www.` stripped) and matched
+  against candidate items with a portable `LIKE` prefix match on `url`, so
+  nothing depends on a dialect-specific string function.
+- **Scoring.** The weighted support table above. Text similarity contributes
+  the least: it is the noisiest of the three signals.
+- **Thresholds.** A tag needs 2 distinct supporting items; the result is capped
+  at 4 and sorted by score then name.
+- **Endpoints.** `GET /api/v1/items/{id}/tag-suggestions` for an existing item,
+  and `GET /api/v1/tag-suggestions?url=&type=` for the create modal. Both
+  answer `{"suggestions":[…],"based_on":N}` with `suggestions` never null.
+- **UI.** Suggestions appear in both modals as a row of dimmed chips below the
+  tag picker. Clicking one toggles the tag into the picker; clicking it again
+  removes it. Accepting a suggestion only changes the picker — the write
+  happens when the user saves. With two or more suggestions, a muted
+  "Based on N similar items" note trails the chips, so the tags lead and their
+  provenance follows; a lone suggestion carries no note.
+- **Create modal.** The comma-separated tags text input was replaced with the
+  same chip picker the edit modal uses, so a suggestion can be accepted with
+  one click there too. The create suggestions are fetched live from the typed
+  URL's host and the selected media type.
+
+### Notes for the next idea
+
+- `auto-tag-on-create` reuses `store.SuggestTags` directly. It gets the
+  suggestion list from the result's `Suggestions` field and merges it into the
+  item's tag list before the write. No new similarity query is needed.
+- The suggestion endpoint returns tag **names**, while the tag pickers work in
+  tag **ids**. The client has to map a suggested name onto an id through the
+  cached tag list before it can tick the tag — and a suggested tag that is not
+  in the cache yet needs `ensureTags()` first. This is the same id/name
+  distinction that `tagNamesFromIds` exists for, and it is the easiest thing
+  to get wrong.

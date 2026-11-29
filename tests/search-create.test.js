@@ -99,7 +99,8 @@ const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
           <span class="visually-hidden">Rating</span>
           <input id="c-rating" type="number" min="1" max="5" step="1" placeholder="rating">
         </label>
-        <input id="c-tags" type="text">
+        <div id="c-tags" class="tags-picker"></div>
+        <div id="c-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
         <textarea id="c-notes"></textarea>
         <textarea id="c-description"></textarea>
         <textarea id="c-metadata"></textarea>

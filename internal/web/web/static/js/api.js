@@ -1,6 +1,24 @@
 /* Media Link API client. Talks to the JSON API using the token stored in
    localStorage. Every request is prefixed with the configured API base and
-   carries the bearer token for the current session. */
+   carries the bearer token for the current session.
+
+   Endpoints:
+     GET    /me
+     GET    /items
+     POST   /items
+     GET    /items/{id}
+     PUT    /items/{id}
+     PATCH  /items/{id}
+     DELETE /items/{id}
+     GET    /items/{id}/tag-suggestions
+     GET    /tag-suggestions?url=...&type=...
+     GET    /tags
+     POST   /tags
+     PATCH  /tags/{id}
+     DELETE /tags/{id}
+     POST   /metadata/fetch
+     GET    /stats
+     GET    /changes */
 (function () {
   var STORAGE_KEY = "medialink-token";
   var MEDIA_LINK = window.MediaLink || {};
@@ -91,6 +109,16 @@
     },
     deleteItem: function (id) {
       return request("/items/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    itemTagSuggestions: function (id) {
+      return request("/items/" + encodeURIComponent(id) + "/tag-suggestions");
+    },
+    tagSuggestions: function (params) {
+      params = params || {};
+      var q = new URLSearchParams();
+      if (params.url) q.set("url", params.url);
+      if (params.type) q.set("type", params.type);
+      return request("/tag-suggestions?" + q.toString());
     },
     listTags: function () {
       return request("/tags");

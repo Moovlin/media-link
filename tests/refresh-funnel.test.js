@@ -49,7 +49,8 @@ function fixture(withTagsTable, withDetailView) {
         </select>
         <select id="c-status"><option value="planned">planned</option><option value="done">done</option></select>
         <div id="c-rating-field" hidden><input id="c-rating" type="number"></div>
-        <input id="c-tags">
+        <div id="c-tags" class="tags-picker"></div>
+        <div id="c-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
         <textarea id="c-notes"></textarea>
         <textarea id="c-description"></textarea>
         <textarea id="c-metadata"></textarea>

@@ -1457,6 +1457,63 @@ select[multiple] {
   display: inline;
 }
 
+/* ----------------------- tag suggestions ----------------- */
+.tag-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 0;
+}
+
+.tag-suggestions:empty {
+  display: none;
+}
+
+.tag-suggestions .suggest-context {
+  color: var(--muted);
+  font-size: 0.78rem;
+  /* The note trails the chips, so it is separated from them on its left. */
+  margin-left: 0.25rem;
+}
+
+.tag-suggestions .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 0.85;
+  transition: background var(--t-fast) var(--ease-out),
+    border-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out),
+    opacity var(--t-fast) var(--ease-out);
+}
+
+.tag-suggestions .chip:hover {
+  background: var(--surface-2);
+  border-color: var(--primary);
+  color: var(--text);
+  opacity: 1;
+}
+
+.tag-suggestions .chip[aria-pressed="true"],
+.tag-suggestions .chip.selected {
+  background: rgba(217, 119, 6, 0.15);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: var(--text);
+  opacity: 1;
+}
+
+.modal-body .tag-suggestions {
+  margin-top: -0.4rem;
+}
+
+.modal-body .tags-picker + .tag-suggestions {
+  margin-top: -0.35rem;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;

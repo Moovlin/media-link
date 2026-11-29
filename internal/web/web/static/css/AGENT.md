@@ -17,4 +17,10 @@ feature-gated behind `@supports`. Keep new styles token-based and consistent wit
 the `.btn`, `.badge`, `.chip`, `.modal-overlay` and `.toast` classes used by the
 templates and `app.js`.
 
+Sections are introduced by a `/* ---- name ---- */` comment. The
+`.tag-suggestions` block styles the dimmed suggestion chips the tag picker
+sits above: they reuse `.chip` but override the background, border and colour so
+they read as secondary, and an `aria-pressed="true"` chip (one already applied to
+the picker) is tinted like an active `.chip`.
+
 Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

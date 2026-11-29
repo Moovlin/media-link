@@ -2,14 +2,18 @@
 
 Go `html/template` files for the server-rendered UI. Each page file defines an
 entry-point block named after the page (`index`, `item`, `tags`, `stats`,
-`session`) that includes `layout`, plus a `*Body` block with the markup.
+`inbox`, `session`) that includes `layout`, plus a `*Body` block with the markup.
 
 - `layout.html` — shared shell: `<head>` (CSS links and injected
   `window.MediaLink` config), topbar with nav + auth slot, `<main class="content">`,
   footer, and the script tags for htmx/api.js/app.js.
 - `index.html` — list/dashboard: filter form, items container, the scroll
   sentinel that triggers loading the next page, load-more button, and
-  create/edit/delete modals.
+  create/edit/delete modals. Both the create and the edit modal carry a tag
+  picker (`#c-tags`, `#e-tags`) and a suggestion row below it (`#c-suggestions`,
+  `#e-suggestions`).
+- `inbox.html` — inbox page: the triage queue container and the review panel
+  that lists the changes made during the session.
 - `item.html` — item detail shell plus an inline edit form.
 - `tags.html` — tags table and new/rename tag modal.
 - `stats.html` — stats container fed by `app.js`.

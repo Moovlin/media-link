@@ -135,7 +135,8 @@
         <span class="visually-hidden">Rating</span>
         <input id="c-rating" type="number" min="1" max="5" step="1" placeholder="rating">
       </label>
-      <input id="c-tags" type="text" placeholder="tags (comma separated)">
+      <div id="c-tags" class="tags-picker"></div>
+      <div id="c-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
       <textarea id="c-notes" placeholder="Notes"></textarea>
       <textarea id="c-description" placeholder="Description"></textarea>
       <textarea id="c-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>
@@ -174,6 +175,7 @@
       </select>
       <input id="e-rating" type="number" min="1" max="5" step="1" placeholder="rating">
       <div id="e-tags" class="tags-picker"></div>
+      <div id="e-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
       <textarea id="e-notes" placeholder="Notes"></textarea>
       <textarea id="e-description" placeholder="Description"></textarea>
       <textarea id="e-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>

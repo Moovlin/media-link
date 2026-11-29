@@ -9,6 +9,9 @@ the Go test suite cannot exercise. See `README.md` here for how to run them.
 - `e2e-*.js` — live end-to-end checks against a running server; not part of
   `test:js`. They need a base URL, a token, and (for the thumbnail check) a
   page the metadata fetcher can scrape.
+- `e2e-tag-suggestions.js` — drives the real client against a live server to
+  check the whole tag-suggestion chain, including that a tag reaches the API
+  by name rather than by id. It seeds its own items under a unique host.
 
 Temporary artifacts these scripts produce (scratch fixtures, downloaded pages,
 captured HTML, logs) belong under `/tmp/media-link/` — see the root `AGENT.md`.

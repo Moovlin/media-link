@@ -33,7 +33,9 @@ const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
       <select id="c-media-type"><option value="book">book</option><option value="other">other</option></select>
       <select id="c-status"><option value="planned">planned</option></select>
       <label id="c-rating-field" hidden><input id="c-rating" type="number"></label>
-      <input id="c-tags"><textarea id="c-notes"></textarea>
+      <div id="c-tags" class="tags-picker"></div>
+      <div id="c-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
+      <textarea id="c-notes"></textarea>
       <textarea id="c-description"></textarea><textarea id="c-metadata"></textarea>
     </form>
   </div>

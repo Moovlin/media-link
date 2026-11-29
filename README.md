@@ -7,6 +7,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - Create, read, update and delete media items with tags, status, rating and free-form JSON metadata
 - Filtering by query text, media type, tag, status and rating, with cursor pagination
 - An inbox page (`/inbox`): a queue of items tagged `inbox`, oldest first, with inline tag editing that advances card by card and a review panel that can revert the changes
+- Tag suggestions in the create and edit modals, derived from the tags of similar items
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions

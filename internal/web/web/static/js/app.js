@@ -89,6 +89,9 @@
   var createMetaTimer = null;
   var createMetaSeq = 0;
   var createMetaUrl = "";
+  var createSuggestionTimer = null;
+  var createSuggestionSeq = 0;
+  var createSuggestionUrl = "";
   var createTitleAuto = "";
   var createDescriptionAuto = "";
   var createTitleTouched = false;
@@ -612,7 +615,10 @@
       openCreate(newItemLabelQuery);
     });
     document.getElementById("c-url") && document
-      .getElementById("c-url").addEventListener("input", scheduleCreateMetadataFetch);
+      .getElementById("c-url").addEventListener("input", function () {
+        scheduleCreateMetadataFetch();
+        scheduleCreateTagSuggestions();
+      });
     document.getElementById("c-title") && document
       .getElementById("c-title").addEventListener("input", function () {
       createTitleTouched = true;
@@ -630,7 +636,7 @@
     document.getElementById("c-status") && document
       .getElementById("c-status").addEventListener("change", syncCreateRating);
     document.getElementById("c-media-type") && document
-      .getElementById("c-media-type").addEventListener("change", syncCreateURL);
+      .getElementById("c-media-type").addEventListener("change", onCreateMediaTypeChange);
     document.getElementById("c-fetch-meta") && document
       .getElementById("c-fetch-meta").addEventListener("click", function () {
       var input = document.getElementById("c-url");
@@ -716,6 +722,14 @@
         updateInboxReviewUI();
       });
     document.addEventListener("click", function (e) {
+      var chip = e.target.closest ? e.target.closest(".tag-suggestions .chip[data-suggest-name]") : null;
+      if (chip) {
+        var name = chip.getAttribute("data-suggest-name");
+        var container = chip.closest ? chip.closest(".tag-suggestions") : null;
+        var pickerId = container && container.id === "c-suggestions" ? "c-tags" : "e-tags";
+        toggleSuggestion(name, pickerId);
+        return;
+      }
       var closer = e.target.closest ? e.target.closest("[data-close]") : null;
       if (closer) {
         var target = closer.getAttribute("data-close");
@@ -769,6 +783,7 @@
   function hide(id) {
     if (id === "create-modal") {
       cancelCreateMetadataFetch();
+      cancelCreateTagSuggestions();
       createOnEmptyPending = false;
       createOnEmptyQuery = "";
     }
@@ -1865,12 +1880,22 @@
     syncCreateURL();
     setVal("c-status", "planned");
     setVal("c-rating", "");
-    setVal("c-tags", "");
+    renderCreateTagPicker([]);
+    clearCreateSuggestions();
     setVal("c-notes", "");
     setVal("c-description", "");
     setVal("c-metadata", "");
     syncCreateRating();
     document.getElementById("c-title").focus();
+
+    // The picker needs the tag list to offer anything; load it in the
+    // background and redraw once it arrives. The user's choices are preserved.
+    if (!tagsLoaded) {
+      ensureTags().then(function () {
+        var modal = document.getElementById("create-modal");
+        if (modal && !modal.hidden) renderCreateTagPicker(getPickerIds("c-tags"));
+      });
+    }
 
     var query = (initialQuery || "").trim();
     if (query) {
@@ -1880,6 +1905,7 @@
         if (getMetaFetch() && API.fetchMetadata) {
           fetchMetadataForCreate(url, { silent: true });
         }
+        scheduleCreateTagSuggestions();
       } else {
         setVal("c-title", query);
       }
@@ -1891,6 +1917,14 @@
     var status = val("c-status") || "planned";
     var rating = status === "done" ? val("c-rating").trim() : "";
     var type = val("c-media-type").trim() || "other";
+    // The picker works in tag ids, but the API's tags field takes names: the
+    // store looks a tag up by name and creates it when it is missing, so
+    // sending an id would create a tag literally named after the UUID.
+    //
+    // The tag list may not be in the cache yet (it is fetched when the modal
+    // opens, and the user can save before it lands), so the names are
+    // resolved after making sure it is loaded.
+    var ids = multi("c-tags");
     var body = {
       title: val("c-title").trim(),
       url: needsURL(type) ? val("c-url").trim() : "",
@@ -1899,10 +1933,13 @@
       rating: rating === "" ? null : parseInt(rating, 10),
       notes: val("c-notes"),
       description: val("c-description"),
-      tags: val("c-tags").split(",").map(function (t) { return t.trim().toLowerCase(); }).filter(Boolean),
       metadata: {}
     };
-    API.createItem(body).then(function (res) {
+    ensureTags().then(function () {
+      body.tags = tagNamesFromIds(ids);
+      return API.createItem(body);
+    }).then(function (res) {
+      if (!res) return;
       if (!res.ok) { toast("Could not create item.", "error"); return; }
       adoptMutationToken(res);
       hide("create-modal");
@@ -1928,6 +1965,8 @@
     setVal("e-description", item.description);
     setVal("e-metadata", JSON.stringify(item.metadata || {}, null, 2));
     renderTagPicker(item.tag_ids || [], "e-tags");
+    clearEditSuggestions();
+    fetchItemTagSuggestions(item.id);
     var editEl = document.getElementById("edit-modal");
     if (editEl) editEl.hidden = false;
     // The picker draws tag ids but the write needs names, so the tag list has
@@ -1958,6 +1997,32 @@
         (name ? esc(name.name) : "?") + "</label>";
     });
     el.innerHTML = html || '<span class="muted">No tags</span>';
+  }
+
+  // renderCreateTagPicker draws the create modal's tag picker. Unlike the edit
+  // modal, the create modal has no existing item, so it lists every known tag
+  // (the same approach as the inbox picker) and ticks the ones the user has
+  // already chosen. This makes adding a tag one click instead of requiring the
+  // user to type it.
+  function renderCreateTagPicker(selectedIds) {
+    var el = document.getElementById("c-tags");
+    if (!el) return;
+    var html = "";
+    (tagsList || []).forEach(function (tag) {
+      html += '<label class="chip"><input type="checkbox" value="' + esc(tag.id) + '"' +
+        ((selectedIds || []).indexOf(tag.id) !== -1 ? " checked" : "") + ">" +
+        esc(tag.name) + "</label>";
+    });
+    el.innerHTML = html || '<span class="muted">No tags yet</span>';
+  }
+
+  // getPickerIds reads the currently checked tag ids from a picker container.
+  function getPickerIds(containerId) {
+    var el = document.getElementById(containerId);
+    if (!el) return [];
+    return Array.from(el.querySelectorAll("input[type=checkbox]:checked")).map(function (i) {
+      return i.value;
+    });
   }
 
   // tagNamesFromIds turns tag ids into the tag names the API expects.
@@ -2083,6 +2148,204 @@
       return list;
     });
     return tagsPending;
+  }
+
+  // ---- tag suggestions ----
+  // clearCreateSuggestions and clearEditSuggestions empty the suggestion rows.
+  function clearCreateSuggestions() {
+    var el = document.getElementById("c-suggestions");
+    if (el) el.innerHTML = "";
+  }
+  function clearEditSuggestions() {
+    var el = document.getElementById("e-suggestions");
+    if (el) el.innerHTML = "";
+  }
+
+  // cancelCreateTagSuggestions tears down any in-flight create-modal suggestion
+  // fetch, so a closed modal does not render suggestions into a hidden form.
+  function cancelCreateTagSuggestions() {
+    if (createSuggestionTimer) {
+      clearTimeout(createSuggestionTimer);
+      createSuggestionTimer = null;
+    }
+    createSuggestionSeq++;
+    createSuggestionUrl = "";
+  }
+
+  // isTagInPicker returns true when a tag name is currently checked in the
+  // picker. It needs the tag list to map a name to an id.
+  function isTagInPicker(name, pickerId) {
+    var tag = (tagsList || []).filter(function (t) { return t.name === name; })[0];
+    if (!tag) return false;
+    var el = document.getElementById(pickerId);
+    if (!el) return false;
+    var inputs = el.querySelectorAll("input[type=checkbox]");
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].value === tag.id && inputs[i].checked) return true;
+    }
+    return false;
+  }
+
+  // renderSuggestions draws a row of dimmed suggestion chips. Each chip toggles
+  // the named tag into or out of the associated picker when clicked. A chip
+  // that is already applied is marked selected and aria-pressed so the user can
+  // see it is active. The row is empty when there is nothing to suggest.
+  //
+  // The "Based on N similar items" note comes after the chips, so the tags
+  // themselves lead and the provenance follows them.
+  function renderSuggestions(suggestions, basedOn, containerId) {
+    var el = document.getElementById(containerId);
+    if (!el) return;
+    var list = suggestions || [];
+    if (!list.length) {
+      el.innerHTML = "";
+      return;
+    }
+    var pickerId = containerId === "c-suggestions" ? "c-tags" : "e-tags";
+    var html = "";
+    list.forEach(function (s) {
+      var name = s && s.name ? s.name : "";
+      var selected = isTagInPicker(name, pickerId);
+      html += '<button type="button" class="chip' + (selected ? " selected" : "") + '"' +
+        ' data-suggest-name="' + esc(name) + '"' +
+        ' aria-pressed="' + (selected ? "true" : "false") + '">' +
+        esc(name) + "</button>";
+    });
+    if (basedOn > 0 && list.length > 1) {
+      html += '<span class="suggest-context">Based on ' + esc(basedOn) + " similar items</span>";
+    }
+    el.innerHTML = html;
+  }
+
+  // toggleSuggestion adds or removes a tag from a picker. Suggestions arrive as
+  // names, but the pickers work in ids, so the matching tag has to be found in
+  // the cached tag list first. If it is not there yet, the list is fetched and
+  // the operation retried. This prevents a suggestion from being silently lost
+  // because the tag list has not loaded.
+  function toggleSuggestion(name, pickerId) {
+    function apply(list) {
+      var tag = (list || []).filter(function (t) { return t.name === name; })[0];
+      if (!tag) return false;
+      var ids = getPickerIds(pickerId);
+      var idx = ids.indexOf(tag.id);
+      if (idx === -1) ids.push(tag.id); else ids.splice(idx, 1);
+      if (pickerId === "c-tags") {
+        renderCreateTagPicker(ids);
+      } else {
+        renderTagPicker(ids, pickerId);
+      }
+      return true;
+    }
+    if (apply(tagsList)) {
+      refreshSuggestionsFor(pickerId);
+      return;
+    }
+    ensureTags().then(function (list) {
+      if (apply(list)) refreshSuggestionsFor(pickerId);
+    });
+  }
+
+  // refreshSuggestionsFor re-renders the suggestion chips for a picker so the
+  // selected state stays in sync after a toggle.
+  function refreshSuggestionsFor(pickerId) {
+    if (pickerId === "c-tags") {
+      var cEl = document.getElementById("c-suggestions");
+      if (cEl && cEl.__suggestions) {
+        renderSuggestions(cEl.__suggestions, cEl.__basedOn || 0, "c-suggestions");
+      }
+    } else {
+      var eEl = document.getElementById("e-suggestions");
+      if (eEl && eEl.__suggestions) {
+        renderSuggestions(eEl.__suggestions, eEl.__basedOn || 0, "e-suggestions");
+      }
+    }
+  }
+
+  // fetchItemTagSuggestions loads suggestions for the item being edited and
+  // renders them below the edit picker. A late or failed response is ignored so
+  // suggestions never break editing.
+  function fetchItemTagSuggestions(id) {
+    if (typeof API.itemTagSuggestions !== "function") return;
+    var requested = editing;
+    API.itemTagSuggestions(id).then(function (res) {
+      if (!res || !res.ok) return;
+      if (editing !== requested) return;
+      var data = res.data || {};
+      var el = document.getElementById("e-suggestions");
+      if (el) {
+        el.__suggestions = data.suggestions || [];
+        el.__basedOn = data.based_on || 0;
+      }
+      renderSuggestions(data.suggestions || [], data.based_on || 0, "e-suggestions");
+    }).catch(function () { /* suggestions are non-critical */ });
+  }
+
+  // scheduleCreateTagSuggestions debounces fetches for the create modal. It only
+  // fires when the URL field contains a valid absolute http(s) URL. An empty or
+  // invalid URL clears the suggestions instead.
+  function scheduleCreateTagSuggestions() {
+    if (typeof API.tagSuggestions !== "function") return;
+    if (createSuggestionTimer) {
+      clearTimeout(createSuggestionTimer);
+      createSuggestionTimer = null;
+    }
+    var modal = document.getElementById("create-modal");
+    var input = document.getElementById("c-url");
+    if (!modal || modal.hidden || !input) return;
+    var raw = input.value.trim();
+    if (!raw) {
+      createSuggestionUrl = "";
+      clearCreateSuggestions();
+      return;
+    }
+    var url = normalizeSearchURL(raw);
+    if (!url) {
+      createSuggestionUrl = "";
+      clearCreateSuggestions();
+      return;
+    }
+    if (url === createSuggestionUrl) return;
+    createSuggestionTimer = setTimeout(function () {
+      createSuggestionTimer = null;
+      var current = input.value.trim();
+      if (normalizeSearchURL(current) !== url) return;
+      fetchCreateTagSuggestions(url);
+    }, 300);
+  }
+
+  // fetchCreateTagSuggestions asks the server for tag suggestions from the URL
+  // and current media type. Responses that arrive after the URL has changed are
+  // discarded using a sequence number.
+  function fetchCreateTagSuggestions(url) {
+    if (typeof API.tagSuggestions !== "function") return;
+    var seq = ++createSuggestionSeq;
+    createSuggestionUrl = url;
+    var type = val("c-media-type") || "";
+    API.tagSuggestions({ url: url, type: type }).then(function (res) {
+      if (seq !== createSuggestionSeq) return;
+      if (!res || !res.ok) return;
+      var data = res.data || {};
+      var el = document.getElementById("c-suggestions");
+      if (el) {
+        el.__suggestions = data.suggestions || [];
+        el.__basedOn = data.based_on || 0;
+      }
+      renderSuggestions(data.suggestions || [], data.based_on || 0, "c-suggestions");
+    }).catch(function () { /* suggestions are non-critical */ });
+  }
+
+  // onCreateMediaTypeChange keeps the URL field in sync and re-fetches
+  // suggestions when the type changes, because the type is half the suggestion
+  // signal.
+  function onCreateMediaTypeChange() {
+    syncCreateURL();
+    if (createSuggestionTimer) {
+      clearTimeout(createSuggestionTimer);
+      createSuggestionTimer = null;
+    }
+    var input = document.getElementById("c-url");
+    var url = input ? normalizeSearchURL(input.value.trim()) : "";
+    if (url) fetchCreateTagSuggestions(url);
   }
 
   // renderTags refreshes the cached tag list (tagsList) and redraws every place

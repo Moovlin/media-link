@@ -60,7 +60,9 @@ const SHELL =
       '<select id="c-media-type"><option value="book">book</option><option value="other">other</option></select>' +
       '<select id="c-status"><option value="planned">planned</option></select>' +
       '<div id="c-rating-field" hidden><input id="c-rating" type="number"></div>' +
-      '<input id="c-tags"><textarea id="c-notes"></textarea>' +
+      '<div id="c-tags" class="tags-picker"></div>' +
+      '<div id="c-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>' +
+      '<textarea id="c-notes"></textarea>' +
       '<textarea id="c-description"></textarea><textarea id="c-metadata"></textarea>' +
       '<button type="submit">Create</button>' +
     '</form></div>' +

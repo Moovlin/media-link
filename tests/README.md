@@ -30,3 +30,14 @@ node tests/e2e-thumbnail.js http://127.0.0.1:8099 "$TOKEN" https://en.wikipedia.
 every item without a `fetched_at` triggers a metadata fetch.
 `e2e-thumbnail.js` checks that a successful auto-fetch renders the thumbnail
 in the card and that the server stamps `fetched_at` so it is not fetched again.
+`e2e-tag-suggestions.js` checks the tag auto-suggestion flow against a live
+server: the server proposes a tag for a seeded item, the client renders the
+suggestion chips, clicking one ticks it in the picker, and the save writes the
+tag by **name** — so the item really ends up with that tag.
+
+```sh
+node tests/e2e-tag-suggestions.js http://127.0.0.1:8099 "$TOKEN"
+```
+
+It seeds its own items under a unique host, so it does not depend on what is
+already in the database.
