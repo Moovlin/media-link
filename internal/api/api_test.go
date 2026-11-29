@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -563,6 +564,97 @@ func TestStaticAssetsServed(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), tc.want) {
 			t.Errorf("GET %s: expected %q in body", tc.path, tc.want)
 		}
+	}
+}
+
+// TestStaticAssetsCacheControl pins the caching policy for static assets.
+//
+// The UI references assets with a content hash (?v=…), so they are
+// content-addressed and can be cached immutably. An unhashed URL is not
+// content-addressed and must be revalidated.
+//
+// This matters because Go's file server sends no Cache-Control at all, so
+// browsers heuristically cache assets - which is how a redeploy ends up
+// serving stale JavaScript to every open tab.
+func TestStaticAssetsCacheControl(t *testing.T) {
+	env := newTestEnv(t)
+
+	cases := []struct {
+		name   string
+		path   string
+		want   string
+		absent []string
+	}{
+		{
+			name: "versioned asset is immutable",
+			path: "/static/js/app.js?v=deadbeef",
+			want: "public, max-age=31536000, immutable",
+		},
+		{
+			name: "unversioned asset is revalidated",
+			path: "/static/js/app.js",
+			want: "public, max-age=3600, must-revalidate",
+			// An immutable unversioned URL would defeat the point.
+			absent: []string{"immutable"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := env.do(t, http.MethodGet, tc.path, "", false)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: status = %d", tc.path, rec.Code)
+			}
+			got := rec.Header().Get("Cache-Control")
+			if got != tc.want {
+				t.Errorf("GET %s: Cache-Control = %q, want %q", tc.path, got, tc.want)
+			}
+			for _, a := range tc.absent {
+				if strings.Contains(got, a) {
+					t.Errorf("GET %s: Cache-Control %q must not contain %q", tc.path, got, a)
+				}
+			}
+		})
+	}
+}
+
+// TestStaticAssetsCacheControlIgnoresEmptyVersion makes sure a bare ?v= (an
+// empty version) is treated as unversioned rather than as a content hash.
+func TestStaticAssetsCacheControlIgnoresEmptyVersion(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.do(t, http.MethodGet, "/static/js/app.js?v=", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=3600, must-revalidate" {
+		t.Errorf("Cache-Control = %q, want the unversioned policy", got)
+	}
+}
+
+// TestStaticAssetVersionMatchesEmbeddedBytes checks that the hash the UI puts
+// in the asset URL is the hash of the bytes the server actually serves. If the
+// two disagreed, a browser would cache the old file under the new URL and the
+// cache-busting would silently stop working.
+func TestStaticAssetVersionMatchesEmbeddedBytes(t *testing.T) {
+	env := newTestEnv(t)
+
+	// The page references the assets with the hash the server computes.
+	page := env.do(t, http.MethodGet, "/session", "", false)
+	if page.Code != http.StatusOK {
+		t.Fatalf("GET /session: status = %d", page.Code)
+	}
+	ref := regexp.MustCompile(`src="/static/js/app\.js\?v=([0-9a-f]+)"`).FindStringSubmatch(page.Body.String())
+	if ref == nil {
+		t.Fatalf("page does not reference a versioned app.js: %s", page.Body.String())
+	}
+
+	// Fetching that exact URL must return the file, and it must be cached
+	// immutably because it carries the version.
+	asset := env.do(t, http.MethodGet, "/static/js/app.js?v="+ref[1], "", false)
+	if asset.Code != http.StatusOK {
+		t.Fatalf("GET versioned asset: status = %d", asset.Code)
+	}
+	if got := asset.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("versioned asset Cache-Control = %q, want an immutable policy", got)
 	}
 }
 

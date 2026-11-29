@@ -15,13 +15,20 @@ handler tree.
   logout POST. Mounts the embedded UI handler and `/static/` file server, and
   optionally wraps everything under `MEDIALINK_UI_BASE_PATH` (`wrapBasePrefix`).
   Also contains `requestLogger` (skips health probes).
+- `staticCacheControl` wraps the `/static/` file server with an explicit
+  `Cache-Control`: versioned URLs (`?v=…`, which the UI's `asset` template
+  helper derives from the embedded bytes) get
+  `public, max-age=31536000, immutable`, and unversioned ones get
+  `public, max-age=3600, must-revalidate`. Without the header Go's file server
+  sends none, so browsers heuristically cache assets and a redeploy serves stale
+  JavaScript to every open tab.
 - `Server.Handler` is the top-level `http.Handler` consumed by `cmd/medialink`.
 - `Version` (default `"dev"`) is overridden at build time via `-ldflags`.
 - `api_test.go` — integration tests over a temp SQLite DB via `httptest`:
   auth-required routes, item lifecycle, validation, filters/pagination, tags &
   stats, public health endpoints, `/me`, `tag_ids`, base-path routing, static
-  assets, and the change-token contract (every mutation moves it and reports it
-  in `X-Change-Token`; a failed write reports nothing).
+  assets and their cache policy, and the change-token contract (every mutation
+  moves it and reports it in `X-Change-Token`; a failed write reports nothing).
 
 Request bodies and validation live in `dto/`; endpoint implementations in
 `handlers/`. Errors are RFC 9457 `application/problem+json` via `httpx`.

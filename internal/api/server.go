@@ -112,7 +112,7 @@ func New(
 		return nil, err
 	}
 	staticFS := http.FS(rootFS)
-	mux.Handle("/static/", http.StripPrefix("/static", http.FileServer(staticFS)))
+	mux.Handle("/static/", staticCacheControl(http.StripPrefix("/static", http.FileServer(staticFS))))
 	mux.Handle("/", uiMux)
 	handler := requestLogger(logger, mux)
 	if cfg.UIBasePath != "" {
@@ -124,6 +124,34 @@ func New(
 // subFS returns a sub-filesystem rooted at root.
 func subFS(whole fs.FS, root string) (fs.FS, error) {
 	return fs.Sub(whole, root)
+}
+
+// staticCacheControl sets an explicit caching policy on the static assets.
+//
+// The UI references every asset through the asset template helper, which
+// appends a content hash (?v=<sha256 prefix>) taken from the bytes embedded in
+// the binary. Such a URL is content-addressed: when the file changes, the hash
+// changes, so a cached copy can never be stale. Those get a long, immutable
+// max-age and the browser stops revalidating them at all.
+//
+// A request without a version query is not content-addressed - it may be an
+// unhashed fallback (the helper returns the plain URL if the file is missing)
+// or a hand-typed path. Those are cached only briefly and must be revalidated,
+// so a redeploy is picked up quickly instead of lingering in the cache.
+//
+// Without this header Go's file server sends no Cache-Control at all, and an
+// embedded FS carries no Last-Modified or ETag either, so the browser has no
+// validator to work with and heuristically caches the response anyway. That is
+// how a redeploy ends up serving stale JavaScript to every open tab.
+func staticCacheControl(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if versioned := r.URL.Query().Get("v"); versioned != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600, must-revalidate")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // wrapBasePrefix serves next under a path prefix (e.g. "/app"). Requests
