@@ -29,11 +29,11 @@
     <form id="tag-form" class="modal-body">
       <input id="tag-name" type="text" placeholder="Tag name" required>
       <input id="tag-id" type="hidden">
-      <div class="modal-actions">
-        <button type="submit" class="btn primary">Save</button>
-        <button type="button" class="btn" data-close="tag-modal">Cancel</button>
-      </div>
     </form>
+    <div class="modal-actions">
+      <button type="submit" class="btn primary" form="tag-form">Save</button>
+      <button type="button" class="btn" data-close="tag-modal">Cancel</button>
+    </div>
   </div>
 </div>
 {{template "shellFoot" .}}
