@@ -12,7 +12,7 @@ const APP_JS = fs.readFileSync(path.join(__dirname, "..", "internal", "web", "we
 const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
   <form id="filter-form" class="filters" role="search">
     <input id="f-q" type="search">
-    <select id="f-status"><option value="">All statuses</option></select>
+    <select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
     <button id="f-toggle" type="button" aria-expanded="false">Filters</button>
     <span id="f-count" hidden>0</span>
     <div id="filter-advanced" hidden>

@@ -385,6 +385,52 @@ func TestIndexFilterMarkup(t *testing.T) {
 	}
 }
 
+// TestIndexStatusFilterDefaultsToPlanned ensures the Items page opens on
+// "Planned" rather than listing every status. A <select> with no option marked
+// selected shows its first option, so the option order is the default; "All
+// statuses" keeps its own value because an empty one is what the client reads
+// as "unset" and maps back to the default.
+func TestIndexStatusFilterDefaultsToPlanned(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/", false)
+
+	start := strings.Index(body, `<select id="f-status">`)
+	if start < 0 {
+		t.Fatal(`missing <select id="f-status">`)
+	}
+	end := start + strings.Index(body[start:], `</select>`) + len(`</select>`)
+	block := body[start:end]
+
+	optionRe := regexp.MustCompile(`<option value="([^"]*)"([^>]*)>([^<]*)</option>`)
+	options := optionRe.FindAllStringSubmatch(block, -1)
+	if len(options) != 5 {
+		t.Fatalf("f-status options = %d, want 5 (%q)", len(options), block)
+	}
+
+	// The first option is what an unselected <select> displays; an explicit
+	// `selected` attribute would override it.
+	wantValues := []string{"planned", "in_progress", "done", "archived", "all"}
+	defaultValue := options[0][1]
+	for i, opt := range options {
+		if opt[1] != wantValues[i] {
+			t.Errorf("status option %d = %q, want %q", i, opt[1], wantValues[i])
+		}
+		if strings.Contains(opt[2], "selected") {
+			defaultValue = opt[1]
+		}
+	}
+	if defaultValue != "planned" {
+		t.Errorf("default status = %q, want %q", defaultValue, "planned")
+	}
+	if options[4][3] != "All statuses" {
+		t.Errorf(`"all" option label = %q, want "All statuses"`, options[4][3])
+	}
+}
+
 // TestIndexTypeBarMarkup ensures the media-type composition bar containers are
 // rendered on the Items page.
 func TestIndexTypeBarMarkup(t *testing.T) {

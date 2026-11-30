@@ -8,6 +8,12 @@
   var BASE = MEDIA_LINK.UIBase || "";
   var META_FETCH = !!MEDIA_LINK.MetaFetch;
   var STATUS_OPTIONS = ["planned", "in_progress", "done", "archived"];
+  // The Items page opens on planned items, and "Clear filters" returns there.
+  // "All statuses" is a separate sentinel in the select (rather than the empty
+  // value) so the client can tell "show everything" apart from "no filter
+  // chosen yet", which also falls back to the default.
+  var STATUS_DEFAULT = "planned";
+  var STATUS_ALL = "all";
   var MEDIA_TYPES = ["book", "movie", "tv_show", "youtube_video", "article", "podcast", "audio", "website", "other"];
   var mediaTypes = MEDIA_TYPES.slice();
 
@@ -38,7 +44,9 @@
   var state = {
     q: "",
     types: [],
-    statuses: [],
+    // The default view lists planned items only; an empty array means the user
+    // explicitly chose "All statuses".
+    statuses: [STATUS_DEFAULT],
     min_rating: "",
     max_rating: "",
     sort: "created_at",
@@ -56,6 +64,10 @@
   var THUMB_FETCH_CONCURRENCY = 2;
   var editing = null;
   var statsByType = [];
+  // Status buckets ({value,count}) from the same /api/v1/stats response as
+  // statsByType. null means the response has not landed yet, which is a
+  // different answer from a response that reports no items at all.
+  var statusCounts = null;
   var deletingId = null;
   var tagsList = [];
   // Items currently rendered (list cards or detail view), keyed by id. Used
@@ -399,8 +411,11 @@
   }
   // loadMediaTypes enriches mediaTypes with any media type present in the
   // database (from /api/v1/stats by_type) that is not in the canonical base
-  // list, then refreshes both selects. It never errors the page: on failure it
-  // simply keeps the base list.
+  // list, then refreshes both selects. The same response also carries the
+  // by_status buckets, so it caches those too and hands them to the list's
+  // empty-state copy — one /stats request serves both the type bar and the
+  // empty state. It never errors the page: on failure it simply keeps the
+  // base list.
   function loadMediaTypes() {
     if (typeof API.stats !== "function") return;
     API.stats().then(function (res) {
@@ -416,6 +431,7 @@
       });
       refreshMediaTypeSelects();
       renderTypeBar();
+      applyStatusCounts(res.data.by_status);
     }).catch(function () { /* keep the base list */ });
   }
 
@@ -1006,7 +1022,9 @@
 
   function clearFilters() {
     setVal("f-q", "");
-    setVal("f-status", "");
+    // Clearing means "back to the default view", which is planned items — not
+    // the unfiltered list.
+    setVal("f-status", STATUS_DEFAULT);
     setVal("f-type", "");
     setVal("f-min-rating", "");
     setVal("f-max-rating", "");
@@ -1019,7 +1037,11 @@
 
     var status = val("f-status");
     var type = val("f-type");
-    state.statuses = status ? [status] : [];
+    // "all" is the explicit unfiltered choice; an empty or unknown value means
+    // the select still shows its default, so filter like the default.
+    if (status === STATUS_ALL) state.statuses = [];
+    else if (status) state.statuses = [status];
+    else state.statuses = [STATUS_DEFAULT];
     state.types = type ? [type] : [];
 
     state.min_rating = val("f-min-rating");
@@ -1045,7 +1067,9 @@
 
   function syncFilterInputs() {
     setVal("f-q", state.q);
-    setVal("f-status", state.statuses[0] || "");
+    // An empty status list is the "All statuses" choice, not the default: the
+    // initializer starts at [STATUS_DEFAULT], so the select shows planned.
+    setVal("f-status", state.statuses.length ? state.statuses[0] : STATUS_ALL);
     setVal("f-type", state.types[0] || "");
     setVal("f-min-rating", state.min_rating);
     setVal("f-max-rating", state.max_rating);
@@ -1101,7 +1125,7 @@
         // NEW page; the old cards carry their old signatures as attributes.
         diffRender(el, items);
       } else {
-        el.innerHTML = html || (state.q ? '<p class="empty">No items match that search.</p>' : '<p class="empty">No items yet. Create your first one!</p>');
+        el.innerHTML = html || '<p class="empty">' + esc(emptyListMessage()) + '</p>';
       }
 
       initThumbnails();
@@ -1211,6 +1235,53 @@
     return null;
   }
 
+  // emptyListMessage picks the copy for an empty list. There are three cases:
+  // an active search, a specific status filter, and the default "planned"
+  // view. Only the last one is ambiguous, because an empty planned list does
+  // not mean the user has no items at all: everything may simply be done,
+  // in progress or archived. The stats endpoint knows, through its by_status
+  // buckets, which loadMediaTypes caches from the one /stats request the page
+  // already makes for the type bar. Until that answer lands the copy stays
+  // neutral: it never tells a user with items to create their first one.
+  function emptyListMessage() {
+    if (state.q) return "No items match that search.";
+    var statuses = state.statuses || [];
+    var plannedOnly = statuses.length === 1 && statuses[0] === STATUS_DEFAULT;
+    if (statuses.length && !plannedOnly) return "No items with this status.";
+    // "All statuses" is not a narrowing filter, so an empty list really does
+    // mean there is nothing to show.
+    if (!statuses.length) return "No items yet. Create your first one!";
+    if (statusCounts === null) {
+      return "Nothing planned right now. Switch to \u201cAll statuses\u201d to see your other items.";
+    }
+    var hasOthers = statusCounts.some(function (b) {
+      return b && b.count > 0 && b.value !== STATUS_DEFAULT;
+    });
+    return hasOthers
+      ? "Nothing planned right now. You have items with other statuses \u2014 switch to \u201cAll statuses\u201d to see them."
+      : "No items yet. Create your first one!";
+  }
+
+  // applyStatusCounts stores the by_status buckets from the /stats response
+  // and corrects an empty-state message that is already on screen. The list
+  // request and the stats request race at boot, so the message may have been
+  // drawn before the counts were known; when the counts win instead,
+  // emptyListMessage simply renders the right copy the first time. It only
+  // starts a request through its caller: it never fetches on its own, so an
+  // empty list cannot turn into a request loop.
+  function applyStatusCounts(byStatus) {
+    if (!Array.isArray(byStatus)) return;
+    statusCounts = byStatus.filter(function (b) {
+      return b && typeof b.value === "string" && typeof b.count === "number";
+    });
+    var el = document.getElementById("items");
+    var message = el && listMessage(el);
+    // Only rewrite a message that is still the default planned empty state;
+    // the user may have switched filters while the request was in flight.
+    var plannedOnly = state.statuses.length === 1 && state.statuses[0] === STATUS_DEFAULT;
+    if (message && plannedOnly) message.textContent = emptyListMessage();
+  }
+
   // diffRender replaces the contents of the list with the new page, animating
   // the difference. It is the external-change counterpart of the plain
   // innerHTML swap in renderList.
@@ -1240,9 +1311,7 @@
         emptyMessage.className = "empty";
         el.insertBefore(emptyMessage, el.firstChild);
       }
-      emptyMessage.textContent = state.q
-        ? "No items match that search."
-        : "No items yet. Create your first one!";
+      emptyMessage.textContent = emptyListMessage();
       Object.keys(old).forEach(function (id) { exitCard(el, old[id]); });
       return;
     }

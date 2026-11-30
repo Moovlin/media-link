@@ -43,7 +43,7 @@ function quietConsole() {
 const SHELL =
   '<!DOCTYPE html><html><body>' +
     '<input id="f-q" type="search">' +
-    '<select id="f-status"><option value=""></option></select>' +
+    '<select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>' +
     '<select id="f-type"><option value=""></option></select>' +
     '<select id="f-min-rating"><option value=""></option></select>' +
     '<select id="f-max-rating"><option value=""></option></select>' +

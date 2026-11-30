@@ -15,12 +15,16 @@
 
       <label class="field status-field">
         <span class="visually-hidden">Status</span>
+        <!-- The page opens on "Planned", so that option comes first: a <select>
+             with no option marked selected shows its first one. "All statuses"
+             needs a non-empty value because an empty value is what app.js
+             treats as "unset" and maps back to the default. -->
         <select id="f-status">
-          <option value="">All statuses</option>
           <option value="planned">Planned</option>
           <option value="in_progress">In progress</option>
           <option value="done">Done</option>
           <option value="archived">Archived</option>
+          <option value="all">All statuses</option>
         </select>
       </label>
 

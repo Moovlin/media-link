@@ -29,7 +29,7 @@ function boot(stats, withUnknown) {
       <div id="type-bar-legend" class="type-bar-legend"></div>
     </section>
     <input id="f-q" type="search">
-    <select id="f-status"><option value="">All</option></select>
+    <select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
     <select id="f-type"><option value="">All media types</option></select>
     <select id="f-min-rating"></select>
     <select id="f-max-rating"></select>

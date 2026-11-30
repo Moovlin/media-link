@@ -21,11 +21,11 @@ const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
       <label class="field status-field">
         <span class="visually-hidden">Status</span>
         <select id="f-status">
-          <option value="">All statuses</option>
           <option value="planned">Planned</option>
           <option value="in_progress">In progress</option>
           <option value="done">Done</option>
           <option value="archived">Archived</option>
+          <option value="all">All statuses</option>
         </select>
       </label>
       <button id="f-toggle" class="btn filter-toggle" type="button" aria-expanded="false" aria-controls="filter-advanced">

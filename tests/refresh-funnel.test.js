@@ -25,7 +25,7 @@ const APP_JS = fs.readFileSync(
 function fixture(withTagsTable, withDetailView) {
   return `<!DOCTYPE html><html><head><title>t</title></head><body>
     <input id="f-q" type="search">
-    <select id="f-status"><option value=""></option><option value="planned">planned</option></select>
+    <select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
     <select id="f-type"><option value=""></option><option value="article">article</option></select>
     <select id="f-min-rating"><option value=""></option></select>
     <select id="f-max-rating"><option value=""></option></select>

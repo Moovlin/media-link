@@ -28,11 +28,11 @@ const HTML = `<!DOCTYPE html>
       <label class="field status-field">
         <span class="visually-hidden">Status</span>
         <select id="f-status">
-          <option value="">All statuses</option>
           <option value="planned">Planned</option>
           <option value="in_progress">In progress</option>
           <option value="done">Done</option>
           <option value="archived">Archived</option>
+          <option value="all">All statuses</option>
         </select>
       </label>
       <button id="f-toggle" class="btn filter-toggle" type="button" aria-expanded="false" aria-controls="filter-advanced">
@@ -144,7 +144,14 @@ test("Default state", async function () {
   await flush();
   assert.strictEqual(w.document.getElementById("filter-advanced").hidden, true, "Panel hidden by default");
   assert.strictEqual(w.document.getElementById("f-toggle").getAttribute("aria-expanded"), "false", "Toggle expanded attribute is false");
-  assert.strictEqual(w.document.getElementById("f-status").value, "", "Status select is default");
+  assert.strictEqual(w.document.getElementById("f-status").value, "planned", "Status select defaults to planned");
+  assert.strictEqual(w.document.getElementById("f-count").hidden, true, "Filter badge stays hidden for the default status");
+});
+
+test("Default load filters by planned", async function () {
+  var w = boot([], { ok: true, data: { by_type: [] } });
+  await flush();
+  assert.deepStrictEqual(Array.from(lastCall(w).params.statuses), ["planned"], "First list request filters by planned");
 });
 
 test("Toggle behavior", async function () {
@@ -180,7 +187,7 @@ test("Status selection", async function () {
   await flush();
   assert.deepStrictEqual(Array.from(lastCall(w).params.statuses), ["done"], "Status 'done' sent");
 
-  statusSel.value = "";
+  statusSel.value = "all";
   statusSel.dispatchEvent(new w.Event("change", { bubbles: true }));
   await flush();
   assert.deepStrictEqual(Array.from(lastCall(w).params.statuses), [], "All statuses sends an empty status list");
@@ -242,7 +249,7 @@ test("Clear filters", async function () {
 
   var params = lastCall(w).params;
   assert.deepStrictEqual(Array.from(params.types), [], "No type in call after clear");
-  assert.deepStrictEqual(Array.from(params.statuses), [], "No status in call after clear");
+  assert.deepStrictEqual(Array.from(params.statuses), ["planned"], "Clear returns to the planned default");
   assert.strictEqual(params.min_rating, "", "No min rating in call after clear");
   assert.strictEqual(params.max_rating, "", "No max rating in call after clear");
 });
@@ -288,6 +295,44 @@ test("Discovered type update", async function () {
 
   var options = Array.from(w.document.getElementById("f-type").options).map(function (o) { return o.value; });
   assert.ok(options.indexOf("course") !== -1, "course added to filter options");
+});
+
+test("Empty planned list mentions items with other statuses", async function () {
+  var w = boot([], { ok: true, data: { by_type: [], by_status: [{ value: "done", count: 3 }] } });
+  await flush();
+  await flush();
+
+  var msg = w.document.querySelector("#items .empty");
+  assert.ok(msg, "Empty state rendered");
+  assert.ok(msg.textContent.indexOf("All statuses") !== -1, "Empty state points at All statuses");
+  assert.ok(msg.textContent.indexOf("other statuses") !== -1, "Empty state says other items exist");
+  assert.strictEqual(msg.textContent.indexOf("Create your first one"), -1, "Empty state does not claim the user has no items");
+});
+
+test("Empty planned list for a user with no items", async function () {
+  var w = boot([], { ok: true, data: { by_type: [], by_status: [{ value: "planned", count: 0 }] } });
+  await flush();
+  await flush();
+
+  var msg = w.document.querySelector("#items .empty");
+  assert.ok(msg, "Empty state rendered");
+  assert.strictEqual(msg.textContent, "No items yet. Create your first one!", "Genuinely empty account keeps the create prompt");
+});
+
+test("Empty filtered list names the status filter", async function () {
+  var w = boot([], { ok: true, data: { by_type: [], by_status: [{ value: "done", count: 3 }] } });
+  await flush();
+  await flush();
+
+  var statusSel = w.document.getElementById("f-status");
+  statusSel.value = "done";
+  statusSel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await flush();
+  await flush();
+
+  var msg = w.document.querySelector("#items .empty");
+  assert.ok(msg, "Empty state rendered");
+  assert.strictEqual(msg.textContent, "No items with this status.", "Status-filtered empty state names the filter");
 });
 
 (async function () {
