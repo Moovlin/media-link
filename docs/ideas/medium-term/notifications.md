@@ -21,6 +21,11 @@ size").
 The count of untriaged items is the same query the inbox page needs, so the
 threshold check is cheap.
 
+Under the shipped inbox, "untriaged" means carrying the `inbox` tag, not a
+status: the count is a filter on that tag (`GET /api/v1/items?tag=inbox`,
+counted the same way). Adding that count to the `GET /api/v1/changes`
+response — as the in-app badge option below proposes — is still nearly free.
+
 ## Delivery channels
 
 Cheapest first:

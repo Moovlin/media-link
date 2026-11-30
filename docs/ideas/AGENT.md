@@ -6,11 +6,19 @@ open questions that need a decision, and a rough size.
 
 - `README.md` — index of every idea, plus the ordering and dependency notes.
 - `short-term/` — full specs. Inbox feed, tag auto-suggestion, auto-tag on
-  create, random item by filter, token sessions showing as signed out.
+  create, random item by filter, token sessions showing as signed out. Two of
+  them (inbox feed, tag auto-suggestion) are implemented; see the
+  `**Status:**` convention below.
 - `medium-term/` — condensed. In-app watch queue, RSS feed scraping, YouTube
   monitoring, notifications, private feed scraping.
 - `long-term/` — condensed. iOS app/widget/share sheet, Home Assistant
   integration.
+
+An implemented spec carries a `**Status:**` line near the top (right after
+`**Rough size:**`) saying what was built, and ends with a `## What was built`
+section that records the decisions, the deviations from the original spec and
+any bugs the work uncovered. The inbox feed and tag auto-suggestion specs are
+the model to follow.
 
 The short-term specs are the actionable ones. Medium- and long-term ideas are
 one paragraph plus the open questions, because their shape depends on

@@ -174,8 +174,22 @@
         <option value="archived">archived</option>
       </select>
       <input id="e-rating" type="number" min="1" max="5" step="1" placeholder="rating">
-      <div id="e-tags" class="tags-picker"></div>
-      <div id="e-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>
+      <!-- The picker holds the item's current tags and the recommended ones;
+           the search field finds another tag or creates it. The picker is
+           scoped "e", which is the suffix on the element ids the search looks
+           up. The recommendations are cached on the picker element, since the
+           separate suggestion row the create modal uses would only repeat
+           what the picker already shows. -->
+      <div id="tag-picker-e" class="tags-picker" data-edit-tags></div>
+      <div class="tag-search">
+        <input type="text" class="tag-search-input" id="tag-search-input-e"
+               data-tag-search-scope="e"
+               placeholder="Search or add a tag…" aria-label="Search or add a tag"
+               maxlength="40" autocomplete="off" role="combobox" aria-expanded="false"
+               aria-autocomplete="list" aria-controls="tag-search-list-e">
+        <ul class="tag-search-list" id="tag-search-list-e" role="listbox" hidden></ul>
+        <div class="tag-search-prompt" id="tag-search-prompt-e" hidden></div>
+      </div>
       <textarea id="e-notes" placeholder="Notes"></textarea>
       <textarea id="e-description" placeholder="Description"></textarea>
       <textarea id="e-metadata" placeholder='Metadata JSON, e.g. {"author":"…"}'></textarea>

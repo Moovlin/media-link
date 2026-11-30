@@ -40,8 +40,34 @@ Vanilla JavaScript for the UI (no build step).
   A "Done" button does the same for items whose tags are already right. The
   review panel lists what the session changed and can revert any of it. The
   `inbox` marker is hidden from the picker and is dropped from the write, so
-  applying a card takes the item out of the inbox for good. A per-card input
-  creates a tag that does not exist yet and ticks it on that card.
+  applying a card takes the item out of the inbox for good.
+- Each inbox card shows its **recommended tags** inside its picker, fetched
+  from the existing `GET /api/v1/items/{id}/tag-suggestions` endpoint (the
+  same signal the edit and create modals use). The endpoint runs three
+  aggregate queries per item, so the requests are queued and two run at a
+  time. A recommendation is an offer, not an application: it is drawn as an
+  unchecked checkbox and ticking it is all it takes, while the write still
+  waits for "Apply tags". The recommendations are cached per item, because
+  the queue rebuilds its cards on every change.
+- The inbox card's picker is the **same short list the edit modal shows**: the
+  item's own tags (checked) plus the recommended ones (unchecked), and
+  nothing else. Everything else is reached through the search field below it.
+  The card shows a loading note until its recommendations come back, and the
+  "Based on N similar items" note trails the tags.
+- The per-card **search field** is a combobox over the known tags: it filters
+  as you type, the arrow keys move a highlight, Enter applies the highlighted
+  match, and Enter with no match creates the tag and offers it ("Add
+  \<what you typed\>").
+  Tags the card already carries are left out of the results, and so is the
+  `inbox` marker.
+- The **tag search** is one implementation used in two places: the inbox cards
+  and the edit modal. It is written against a "scope" — a name used as the
+  suffix on the element ids (`tag-picker-<scope>`, `tag-search-input-<scope>`,
+  `tag-search-list-<scope>`, `tag-search-prompt-<scope>`) — so both places
+  share it. The inbox's scopes are the item ids; the edit modal's scope is
+  `e`. `tagSearchOptions` is where they differ: the inbox hides the `inbox`
+  marker from its results, the edit modal shows it (that is where an existing
+  item is moved into the inbox).
 - **Tag ids vs names:** the pickers work in tag **ids** (a checkbox value), but
   the API's `tags` field takes **names** — the store looks a tag up by name and
   creates it when it is missing, so sending an id creates a tag literally named
@@ -49,6 +75,15 @@ Vanilla JavaScript for the UI (no build step).
   (`tagNamesFromIds`), and the tag list has to be in the cache first
   (`ensureTags`). The list is fetched lazily when a picker is opened, not at
   boot.
+- The **edit modal's picker** is deliberately short: the item's own tags plus
+  the ones the server recommends, and nothing else. Everything else is reached
+  through the search field below it. The recommendation endpoint only returns
+  tags the item does *not* already have, so the item's own tags are added by
+  the picker itself — without that they would not be listed and could not be
+  unticked. The picker shows a loading note while the recommendation request
+  is in flight, and carries the "Based on N similar items" note. The edit modal
+  has no separate suggestion-chip row: it would only repeat what the picker
+  already shows. The create modal still has one (`#c-suggestions`).
 - **Tag auto-suggestions:** both the edit modal and the create modal show a row
   of dimmed suggestion chips below the tag picker. The edit modal fetches
   `GET /api/v1/items/{id}/tag-suggestions` when it opens; the create modal

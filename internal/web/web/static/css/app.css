@@ -1118,15 +1118,19 @@ select[multiple] {
   accent-color: var(--primary);
 }
 
-/* A tag that does not exist yet can be created and ticked on the card it was
-   typed on, without leaving the queue. */
-.inbox-new-tag {
+/* The search field doubles as a way to find an existing tag or create a new
+   one. It is used on the inbox cards and in the edit modal. The results drop
+   out of the field's row so they sit over the card rather than pushing it
+   around. */
+.tag-search {
+  position: relative;
   display: flex;
   gap: 0.4rem;
   align-items: center;
+  flex-wrap: wrap;
 }
 
-.inbox-new-tag-input {
+.tag-search-input {
   flex: 1 1 auto;
   min-width: 0;
   padding: 0.35rem 0.55rem;
@@ -1138,13 +1142,88 @@ select[multiple] {
   border-radius: var(--radius-sm);
 }
 
-.inbox-new-tag-input::placeholder {
+.tag-search-input::placeholder {
   color: var(--muted);
 }
 
-.inbox-new-tag-input:focus-visible {
+.tag-search-input:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
+}
+
+/* The matching tags. They are a listbox, so the options are marked up as
+   options and the highlighted one carries aria-selected. */
+.tag-search-list {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  right: 0;
+  z-index: 5;
+  margin: 0;
+  padding: 0.25rem;
+  list-style: none;
+  max-height: 12rem;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+
+.tag-search-item {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.tag-search-item:hover {
+  background: var(--surface-2);
+}
+
+.tag-search-item.is-active {
+  background: rgba(217, 119, 6, 0.15);
+  color: var(--text);
+}
+
+/* "Add <what you typed>" — the offer to create a tag that does not exist. */
+.tag-search-prompt {
+  flex: 1 1 100%;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.tag-search-prompt strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* In the edit modal the search sits in the form body, so it needs a little
+   room of its own and its results have to clear the fields below. */
+.modal-body .tag-search {
+  margin-top: 0.5rem;
+}
+
+.modal-body .tag-search-list {
+  z-index: 6;
+}
+
+/* The inbox card's picker holds the item's current tags and the recommended
+   ones. Like the edit modal's, its checkboxes are always visible rather than
+   revealed on hover, and the provenance note trails the tags. */
+.inbox-card .tags-picker .chip input {
+  display: inline;
+  accent-color: var(--primary);
+}
+
+.inbox-card .tags-picker .chip {
+  cursor: pointer;
+}
+
+.inbox-card .tags-picker .suggest-context {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-left: 0.25rem;
 }
 
 .inbox-review {
@@ -1455,6 +1534,24 @@ select[multiple] {
 
 .tags-picker .chip:hover input {
   display: inline;
+}
+
+/* The edit modal's picker is a short list — the item's own tags and the
+   recommended ones — so its checkboxes are always visible rather than
+   revealed on hover, and the provenance note trails the tags. */
+#tag-picker-e .chip input {
+  display: inline;
+  accent-color: var(--primary);
+}
+
+#tag-picker-e .chip {
+  cursor: pointer;
+}
+
+#tag-picker-e .suggest-context {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-left: 0.25rem;
 }
 
 /* ----------------------- tag suggestions ----------------- */

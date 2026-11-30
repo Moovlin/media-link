@@ -35,7 +35,7 @@ const EDIT_MODAL_HTML =
     '<textarea id="e-notes"></textarea>' +
     '<textarea id="e-description"></textarea>' +
     '<textarea id="e-metadata"></textarea>' +
-    '<div id="e-tags"></div>' +
+    '<div id="tag-picker-e"></div>' +
   '</div>';
 
 function boot() {

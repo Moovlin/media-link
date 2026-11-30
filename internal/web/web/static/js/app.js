@@ -686,30 +686,59 @@
     document.getElementById("session-form") && document
       .getElementById("session-form").addEventListener("submit", function (e) { e.preventDefault(); signIn(); });
     // The inbox queue: applying a card's tags writes them and advances to the
-    // next card; the Done button takes the card out of the inbox; the Add
-    // button creates a new tag and ticks it on that card.
+    // next card; the Done button takes the card out of the inbox. The
+    // recommended tags are ordinary checkboxes in the card's picker, so they
+    // are ticked by clicking them, with no handler of their own.
     document.getElementById("inbox-queue") && document
       .getElementById("inbox-queue").addEventListener("click", function (e) {
         var btn = e.target.closest
-          ? e.target.closest("[data-inbox-apply], [data-inbox-done], [data-inbox-add-tag]")
+          ? e.target.closest("[data-inbox-apply], [data-inbox-done]")
           : null;
         if (!btn) return;
         var applyId = btn.getAttribute("data-inbox-apply");
         if (applyId) { applyInboxTags(applyId); return; }
         var doneId = btn.getAttribute("data-inbox-done");
         if (doneId) { doneInbox(doneId); return; }
-        var addId = btn.getAttribute("data-inbox-add-tag");
-        if (addId) { addInboxTag(addId); return; }
       });
-    // Enter in the new-tag field adds the tag, like pressing Add.
-    document.getElementById("inbox-queue") && document
-      .getElementById("inbox-queue").addEventListener("keydown", function (e) {
-        if (e.key !== "Enter") return;
-        var input = e.target.closest ? e.target.closest("[data-inbox-new-tag]") : null;
-        if (!input) return;
-        e.preventDefault();
-        addInboxTag(input.getAttribute("data-inbox-new-tag"));
-      });
+    // A result in the search list is picked by clicking it. The handler is
+    // on the document because the same search is used on the inbox cards and
+    // in the edit modal.
+    document.addEventListener("click", function (e) {
+      var opt = e.target.closest ? e.target.closest("[data-tag-search-tag]") : null;
+      if (!opt) return;
+      var scope = opt.getAttribute("data-tag-search-scope");
+      if (!scope) return;
+      tickTag(scope, opt.getAttribute("data-tag-search-tag"));
+      var parts = tagSearchScope(scope);
+      if (parts.input) parts.input.value = "";
+      updateTagSearch(scope, tagSearchOptions(scope));
+    });
+    // The search field filters the known tags as you type.
+    document.addEventListener("input", function (e) {
+      var input = e.target.closest ? e.target.closest("[data-tag-search-scope]") : null;
+      if (!input) return;
+      var scope = input.getAttribute("data-tag-search-scope");
+      updateTagSearch(scope, tagSearchOptions(scope));
+    });
+    // Arrow keys move the highlight, Enter applies it (or creates the tag
+    // when nothing matched), Escape closes the results.
+    document.addEventListener("keydown", function (e) {
+      var input = e.target.closest ? e.target.closest("[data-tag-search-scope]") : null;
+      if (!input) return;
+      var scope = input.getAttribute("data-tag-search-scope");
+      var opts = tagSearchOptions(scope);
+      if (e.key === "ArrowDown") { e.preventDefault(); moveTagSearch(scope, 1); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); moveTagSearch(scope, -1); return; }
+      if (e.key === "Enter") { e.preventDefault(); commitTagSearch(scope, opts); return; }
+      if (e.key === "Escape") {
+        var parts = tagSearchScope(scope);
+        if (parts.list && !parts.list.hidden) {
+          e.preventDefault();
+          parts.list.hidden = true;
+          if (parts.input.setAttribute) parts.input.setAttribute("aria-expanded", "false");
+        }
+      }
+    });
     document.getElementById("inbox-review-list") && document
       .getElementById("inbox-review-list").addEventListener("click", function (e) {
         var btn = e.target.closest ? e.target.closest("[data-inbox-revert]") : null;
@@ -722,12 +751,11 @@
         updateInboxReviewUI();
       });
     document.addEventListener("click", function (e) {
+      // The create modal's suggestion chips. The edit modal has no such row —
+      // its picker carries the suggestions itself.
       var chip = e.target.closest ? e.target.closest(".tag-suggestions .chip[data-suggest-name]") : null;
       if (chip) {
-        var name = chip.getAttribute("data-suggest-name");
-        var container = chip.closest ? chip.closest(".tag-suggestions") : null;
-        var pickerId = container && container.id === "c-suggestions" ? "c-tags" : "e-tags";
-        toggleSuggestion(name, pickerId);
+        toggleSuggestion(chip.getAttribute("data-suggest-name"), "c-tags");
         return;
       }
       var closer = e.target.closest ? e.target.closest("[data-close]") : null;
@@ -1964,39 +1992,134 @@
     setVal("e-notes", item.notes);
     setVal("e-description", item.description);
     setVal("e-metadata", JSON.stringify(item.metadata || {}, null, 2));
-    renderTagPicker(item.tag_ids || [], "e-tags");
-    clearEditSuggestions();
+    // The picker waits for the recommendations: it shows the item's current
+    // tags plus the ones the server suggests, and nothing else.
+    renderEditTagPicker(item.tag_ids || []);
     fetchItemTagSuggestions(item.id);
     var editEl = document.getElementById("edit-modal");
     if (editEl) editEl.hidden = false;
+    // The search field starts empty, so a stale query from the last item does
+    // not show as results.
+    var search = tagSearchScope("e");
+    if (search.input) search.input.value = "";
+    updateTagSearch("e", tagSearchOptions("e"));
     // The picker draws tag ids but the write needs names, so the tag list has
     // to be in the cache. On the tags page it already is; elsewhere it is
     // fetched here and the picker is redrawn with the names.
+    //
+    // The redraw only happens if the recommendations have already arrived.
+    // If they have not, the picker stays in its loading state until they do
+    // — that is what fetchItemTagSuggestions does when it draws it.
     if (!tagsLoaded) {
       ensureTags().then(function () {
-        if (editing === item) renderTagPicker(item.tag_ids || [], "e-tags");
+        if (editing !== item) return;
+        if (!editSuggestionsLoaded()) return;
+        renderEditTagPicker(editItemTagIds(), editSuggestedNames());
       });
     }
   }
 
-  // renderTagPicker draws the tag checkboxes into a container element. It is
-  // shared by the edit modal and the inbox cards, so the container is a
-  // parameter rather than a hardcoded id. The checkbox values are tag ids,
-  // which is what the API's tags-only PATCH expects.
+  // editSuggestionsLoaded reports whether the recommendation request for the
+  // item being edited has come back. It is false until then, so the picker
+  // can stay in its loading state rather than showing a half-built list.
+  function editSuggestionsLoaded() {
+    var el = document.getElementById("tag-picker-e");
+    return !!(el && el.__suggestions);
+  }
+
+  // editSuggestionsPending reports whether a recommendation request is on its
+  // way. When there is none — the endpoint is not available — the picker
+  // shows the item's tags straight away instead of waiting for something
+  // that will never arrive.
+  function editSuggestionsPending() {
+    if (typeof API.itemTagSuggestions !== "function") return false;
+    return !editSuggestionsLoaded();
+  }
+
+  // editItemTagIds returns the tag ids that should be checked in the edit
+  // modal's picker: the item's own tags, plus whatever the user has ticked
+  // since.
   //
-  // The item's current tags are drawn checked. Without this the picker always
-  // reads as empty, and saving the item (which sends the checked ids) would
-  // drop every tag the item had.
-  function renderTagPicker(tagIds, container) {
-    var el = typeof container === "string" ? document.getElementById(container) : container;
-    if (!el) return;
-    var html = "";
-    (tagIds || []).forEach(function (id) {
-      var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
-      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
-        (name ? esc(name.name) : "?") + "</label>";
+  // The two sources are merged rather than one replacing the other. The
+  // picker is rebuilt when the recommendations arrive, and at that moment it
+  // may still be in its loading state with no checkboxes at all — reading
+  // the item's tags alone would drop the user's choices, and reading the
+  // checkboxes alone would drop the item's tags.
+  function editItemTagIds() {
+    var ids = [];
+    if (editing) (editing.tag_ids || []).forEach(function (id) { ids.push(id); });
+    getPickerIds("tag-picker-e").forEach(function (id) {
+      if (ids.indexOf(id) === -1) ids.push(id);
     });
-    el.innerHTML = html || '<span class="muted">No tags</span>';
+    return ids;
+  }
+
+  // editSuggestedNames returns the names of the tags the server recommended
+  // for the item being edited. They are empty until the suggestion request
+  // comes back.
+  function editSuggestedNames() {
+    var el = document.getElementById("tag-picker-e");
+    if (!el || !el.__suggestions) return [];
+    return el.__suggestions.map(function (s) { return s && s.name ? s.name : ""; })
+      .filter(Boolean);
+  }
+
+  // renderEditTagPicker draws the edit modal's tag picker. It shows a short
+  // list: the item's current tags (checked) and the recommended ones
+  // (unchecked). Everything else is reachable through the search field below,
+  // so the picker does not have to grow to the size of the whole tag list.
+  //
+  // The recommendation list only carries tags the item does not have yet —
+  // the store skips the ones it already carries — so the item's own tags are
+  // added here. Without that they would not be listed at all and could not
+  // be unticked.
+  //
+  // While the recommendations are still on their way the picker shows a
+  // loading note, so it never flashes an empty list.
+  function renderEditTagPicker(selectedIds, suggestedNames) {
+    var el = document.getElementById("tag-picker-e");
+    if (!el) return;
+    if (suggestedNames === undefined) {
+      // The recommendations are on their way. The item's own tags are shown
+      // anyway, so the modal is usable straight away — but only when there
+      // is no request to wait for, which is the case when the endpoint is
+      // not available at all.
+      if (editSuggestionsPending()) {
+        el.innerHTML = '<span class="muted">Loading suggestions…</span>';
+        return;
+      }
+      suggestedNames = [];
+    }
+    var selected = selectedIds || [];
+    // The item's own tags first, then the recommendations.
+    var html = "";
+    var shown = [];
+    selected.forEach(function (id) {
+      var tag = (tagsList || []).filter(function (t) { return t.id === id; })[0];
+      // A tag that is not in the cache yet is still listed, under a
+      // placeholder name, so the item's own tags never disappear.
+      var name = tag ? tag.name : "?";
+      shown.push(id);
+      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
+        esc(name) + "</label>";
+    });
+    (suggestedNames || []).forEach(function (name) {
+      var tag = (tagsList || []).filter(function (t) { return t.name === name; })[0];
+      // A recommendation with no cached tag cannot be drawn: there is no id
+      // to tick it with. The tag list is loaded before the picker is drawn,
+      // so this only happens if a tag was created since.
+      if (!tag) return;
+      if (shown.indexOf(tag.id) !== -1) return;
+      shown.push(tag.id);
+      html += '<label class="chip"><input type="checkbox" value="' + esc(tag.id) + '">' +
+        esc(tag.name) + "</label>";
+    });
+    // The provenance note trails the tags, so they lead and it follows.
+    var basedOn = el.__basedOn || 0;
+    if (basedOn > 0 && (suggestedNames || []).length > 1) {
+      html += '<span class="suggest-context">Based on ' + esc(basedOn) + " similar items</span>";
+    }
+    el.innerHTML = html || '<span class="muted">No tags yet. Use the search below to add one.</span>';
   }
 
   // renderCreateTagPicker draws the create modal's tag picker. Unlike the edit
@@ -2064,7 +2187,7 @@
     // opens, and the user can save before it lands), so the names are
     // resolved after making sure it is loaded. Resolving them without it
     // would drop the item's tags.
-    var ids = multi("e-tags");
+    var ids = multi("tag-picker-e");
     ensureTags().then(function () {
       body.tags = tagNamesFromIds(ids);
       return API.patchItem(editing.id, body);
@@ -2151,13 +2274,9 @@
   }
 
   // ---- tag suggestions ----
-  // clearCreateSuggestions and clearEditSuggestions empty the suggestion rows.
+  // clearCreateSuggestions empties the create modal's suggestion row.
   function clearCreateSuggestions() {
     var el = document.getElementById("c-suggestions");
-    if (el) el.innerHTML = "";
-  }
-  function clearEditSuggestions() {
-    var el = document.getElementById("e-suggestions");
     if (el) el.innerHTML = "";
   }
 
@@ -2186,10 +2305,14 @@
     return false;
   }
 
-  // renderSuggestions draws a row of dimmed suggestion chips. Each chip toggles
-  // the named tag into or out of the associated picker when clicked. A chip
-  // that is already applied is marked selected and aria-pressed so the user can
-  // see it is active. The row is empty when there is nothing to suggest.
+  // renderSuggestions draws a row of dimmed suggestion chips for the create
+  // modal. Each chip toggles the named tag into or out of the picker when
+  // clicked. A chip that is already applied is marked selected and
+  // aria-pressed so the user can see it is active. The row is empty when there
+  // is nothing to suggest.
+  //
+  // The edit modal has no such row: its picker carries the suggestions
+  // itself, so a second row would only repeat them.
   //
   // The "Based on N similar items" note comes after the chips, so the tags
   // themselves lead and the provenance follows them.
@@ -2201,11 +2324,10 @@
       el.innerHTML = "";
       return;
     }
-    var pickerId = containerId === "c-suggestions" ? "c-tags" : "e-tags";
     var html = "";
     list.forEach(function (s) {
       var name = s && s.name ? s.name : "";
-      var selected = isTagInPicker(name, pickerId);
+      var selected = isTagInPicker(name, "c-tags");
       html += '<button type="button" class="chip' + (selected ? " selected" : "") + '"' +
         ' data-suggest-name="' + esc(name) + '"' +
         ' aria-pressed="' + (selected ? "true" : "false") + '">' +
@@ -2232,7 +2354,7 @@
       if (pickerId === "c-tags") {
         renderCreateTagPicker(ids);
       } else {
-        renderTagPicker(ids, pickerId);
+        renderEditTagPicker(ids, editSuggestedNames());
       }
       return true;
     }
@@ -2246,7 +2368,9 @@
   }
 
   // refreshSuggestionsFor re-renders the suggestion chips for a picker so the
-  // selected state stays in sync after a toggle.
+  // selected state stays in sync after a toggle. The create modal has a
+  // separate suggestion row; the edit modal has none, because its picker
+  // carries the suggestions itself.
   function refreshSuggestionsFor(pickerId) {
     if (pickerId === "c-tags") {
       var cEl = document.getElementById("c-suggestions");
@@ -2254,10 +2378,7 @@
         renderSuggestions(cEl.__suggestions, cEl.__basedOn || 0, "c-suggestions");
       }
     } else {
-      var eEl = document.getElementById("e-suggestions");
-      if (eEl && eEl.__suggestions) {
-        renderSuggestions(eEl.__suggestions, eEl.__basedOn || 0, "e-suggestions");
-      }
+      renderEditTagPicker(editItemTagIds(), editSuggestedNames());
     }
   }
 
@@ -2271,12 +2392,23 @@
       if (!res || !res.ok) return;
       if (editing !== requested) return;
       var data = res.data || {};
-      var el = document.getElementById("e-suggestions");
+      var el = document.getElementById("tag-picker-e");
       if (el) {
         el.__suggestions = data.suggestions || [];
         el.__basedOn = data.based_on || 0;
       }
-      renderSuggestions(data.suggestions || [], data.based_on || 0, "e-suggestions");
+      // The recommendations are the picker's second half, so the picker is
+      // redrawn now that they are here.
+      //
+      // The names have to be mapped onto tag ids through the cached tag list,
+      // so the render waits for that list: a recommendation that arrives
+      // first would otherwise be dropped, because there is no id to draw it
+      // with. The tag list is usually already cached; when it is not, this
+      // waits for it.
+      ensureTags().then(function () {
+        if (editing !== requested) return;
+        renderEditTagPicker(editItemTagIds(), editSuggestedNames());
+      });
     }).catch(function () { /* suggestions are non-critical */ });
   }
 
@@ -2379,8 +2511,9 @@
       }
 
       // Rebuild the editor's checkbox list so an open edit modal reflects the
-      // new tag names (or a dropped tag) without the user reopening it.
-      if (editing) renderTagPicker(editing.tag_ids || [], "e-tags");
+      // new tag names (or a dropped tag) without the user reopening it. The
+      // current selection is kept, so a tag the user unticked stays unticked.
+      if (editing) renderEditTagPicker(editItemTagIds(), editSuggestedNames());
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -2530,6 +2663,14 @@
       var items = Array.isArray(data.items) ? data.items : [];
       inboxQueue = items.slice();
       inboxDone = [];
+      // The queue is a fresh set of items, so the recommendations and the
+      // fetch marks from the previous load are dropped with it. Keeping them
+      // would carry a card's chips over to a different item that happens to
+      // have the same id, and would skip fetching for items that come back.
+      inboxSuggestData = {};
+      inboxSuggestDone = {};
+      inboxSuggestQueue = [];
+      tagSearchState = {};
       renderInboxQueue();
       // The picker draws tag ids but the write needs names, so the tag list
       // has to be in the cache. The cards are redrawn when it arrives, and
@@ -2577,10 +2718,18 @@
     mountInboxTagPickers();
     restoreInboxTicks(ticked);
     updateInboxReviewUI();
+    // The recommendations are asked for after the cards are on screen, so the
+    // queue is usable straight away and the chips arrive as they come back.
+    queueInboxSuggestions();
   }
 
   // renderInboxCard draws one queue card: the item's identity plus an inline
   // tag editor that is always visible, so a tag change never needs a modal.
+  //
+  // The card carries two tag surfaces, the same two the edit modal has:
+  //   - the picker, with the item's current tags checked and the recommended
+  //     ones unchecked,
+  //   - the search field, which finds an existing tag or creates a new one.
   function renderInboxCard(item) {
     var linkAttrs = cardLinkAttrs(item);
     var media = item.thumbnail_url
@@ -2604,13 +2753,21 @@
       (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : "") +
       '<div class="inbox-tags">' +
       '<span class="inbox-tags-label">Tags</span>' +
-      '<div class="tags-picker" id="inbox-tags-' + esc(item.id) + '" data-inbox-tags="' + esc(item.id) + '"></div>' +
-      // A tag that does not exist yet can be created and applied to this
-      // card without leaving the queue.
-      '<div class="inbox-new-tag">' +
-      '<input type="text" class="inbox-new-tag-input" data-inbox-new-tag="' + esc(item.id) + '" ' +
-      'placeholder="New tag…" aria-label="Add a new tag to this item" maxlength="40">' +
-      '<button class="btn btn-small" type="button" data-inbox-add-tag="' + esc(item.id) + '">Add</button>' +
+      // The picker holds the item's current tags and the recommended ones.
+      // It is filled in after the recommendations come back, so it starts
+      // with a loading note.
+      '<div class="tags-picker" id="tag-picker-' + esc(item.id) + '" data-inbox-tags="' + esc(item.id) + '">' +
+      '<span class="muted">Loading suggestions…</span></div>' +
+      // The search field doubles as a way to create a tag that does not exist
+      // yet, without leaving the queue.
+      '<div class="tag-search">' +
+      '<input type="text" class="tag-search-input" id="tag-search-input-' + esc(item.id) + '" ' +
+      'data-tag-search-scope="' + esc(item.id) + '" ' +
+      'placeholder="Search or add a tag…" aria-label="Search or add a tag for this item" ' +
+      'maxlength="40" autocomplete="off" role="combobox" aria-expanded="false" ' +
+      'aria-autocomplete="list" aria-controls="tag-search-list-' + esc(item.id) + '">' +
+      '<ul class="tag-search-list" id="tag-search-list-' + esc(item.id) + '" role="listbox" hidden></ul>' +
+      '<div class="tag-search-prompt" id="tag-search-prompt-' + esc(item.id) + '" hidden></div>' +
       "</div>" +
       "</div>" +
       '<div class="item-actions">' +
@@ -2620,19 +2777,118 @@
       "</div></div>";
   }
 
-  // mountInboxTagPickers draws the tag checkboxes into every card that does
-  // not have them yet. It runs after the queue is rendered and again when the
-  // tag list arrives, so the labels are right.
+  // mountInboxTagPickers draws the tag checkboxes into every card. It runs
+  // after the queue is rendered and again when the tag list or the
+  // recommendations arrive, so the labels are right.
+  //
+  // A card whose recommendations have not come back yet keeps its loading
+  // note: there is nothing to draw until they do.
   function mountInboxTagPickers() {
     inboxQueue.forEach(function (item) {
-      var container = document.getElementById("inbox-tags-" + item.id);
+      var container = document.getElementById("tag-picker-" + item.id);
       if (!container) return;
-      // Do not redraw a picker the user has already touched: the checkboxes
-      // carry their state only in the DOM.
-      if (container.getAttribute("data-mounted") === "1") return;
-      container.setAttribute("data-mounted", "1");
-      renderInboxTagPicker(item, container);
+      var data = inboxSuggestData[item.id];
+      if (!data) return;
+      drawInboxPicker(item);
     });
+  }
+
+  // ---- inbox card suggestions ----
+  // Every card asks the server which tags suit the item. The suggestion
+  // endpoint runs three aggregate queries per item, so a page of twenty cards
+  // would be sixty queries if they all fired at once. The requests are
+  // therefore queued and a couple run at a time, the same way the automatic
+  // thumbnail fetches are spread out.
+  var INBOX_SUGGEST_CONCURRENCY = 2;
+  var inboxSuggestQueue = [];
+  var inboxSuggestActive = 0;
+  // Items whose suggestions have been asked for, so a redraw does not fetch
+  // them again.
+  var inboxSuggestDone = {};
+  // The recommendations that came back, per item. The queue is redrawn
+  // whenever it changes — a card is handled, the tag list arrives — and the
+  // cards are rebuilt from scratch each time, so the recommendations have to
+  // be kept here to be drawn again.
+  var inboxSuggestData = {};
+
+  // queueInboxSuggestions asks for the recommendations of every card that has
+  // not been asked for yet, and redraws the cards whose recommendations are
+  // already known.
+  function queueInboxSuggestions() {
+    if (typeof API.itemTagSuggestions === "function") {
+      inboxQueue.forEach(function (item) {
+        if (inboxSuggestDone[item.id]) return;
+        inboxSuggestDone[item.id] = true;
+        inboxSuggestQueue.push(item);
+      });
+      pumpInboxSuggestions();
+    }
+    // The cards were just rebuilt, so the recommendations that are already
+    // known have to be drawn again.
+    inboxQueue.forEach(function (item) {
+      var data = inboxSuggestData[item.id];
+      if (!data) return;
+      drawInboxPicker(item);
+    });
+  }
+
+  // pumpInboxSuggestions starts queued suggestion fetches while fewer than
+  // INBOX_SUGGEST_CONCURRENCY are in flight.
+  function pumpInboxSuggestions() {
+    while (inboxSuggestActive < INBOX_SUGGEST_CONCURRENCY && inboxSuggestQueue.length) {
+      var item = inboxSuggestQueue.shift();
+      inboxSuggestActive++;
+      fetchInboxSuggestions(item.id, pumpInboxSuggestions);
+    }
+  }
+
+  // fetchInboxSuggestions loads the recommended tags for one card and draws
+  // them into its picker. A card that has been handled meanwhile is skipped,
+  // and a failure is not fatal: the card simply has no recommendations.
+  function fetchInboxSuggestions(id, done) {
+    API.itemTagSuggestions(id).then(function (res) {
+      inboxSuggestActive--;
+      if (res && res.ok && res.data) {
+        var suggestions = res.data.suggestions || [];
+        inboxSuggestData[id] = { suggestions: suggestions, basedOn: res.data.based_on || 0 };
+        drawInboxPicker(inboxQueue.filter(function (i) { return i.id === id; })[0]);
+      }
+      if (done) done();
+    }).catch(function () {
+      inboxSuggestActive--;
+      if (done) done();
+    });
+  }
+
+  // drawInboxPicker draws a card's tag picker: the item's own tags (checked)
+  // plus the recommended ones (unchecked). The recommendations are an offer,
+  // not an application — a chip is only ticked when it is clicked, and the
+  // write still waits for "Apply tags".
+  //
+  // The provenance note trails the tags, so they lead and it follows.
+  function drawInboxPicker(item) {
+    if (!item) return;
+    var container = document.getElementById("tag-picker-" + item.id);
+    if (!container) return;
+    var data = inboxSuggestData[item.id];
+    var suggested = [];
+    if (data) {
+      suggested = data.suggestions.map(function (s) { return s && s.name ? s.name : ""; })
+        .filter(Boolean);
+    }
+    // The tags the user has ticked are kept across the redraw: the picker is
+    // rebuilt from the item and the recommendations, and a tick the user made
+    // is not in either.
+    var ticked = tagPickerTickedIds(item.id);
+    renderInboxTagPicker(item, container, suggested);
+    ticked.forEach(function (id) {
+      var input = container.querySelector('input[type=checkbox][value="' + id + '"]');
+      if (input) input.checked = true;
+    });
+    if (data && data.basedOn > 0 && suggested.length > 1) {
+      container.insertAdjacentHTML("beforeend",
+        '<span class="suggest-context">Based on ' + esc(data.basedOn) + " similar items</span>");
+    }
   }
 
   // captureInboxTicks records which tag checkboxes are ticked on every card,
@@ -2655,7 +2911,7 @@
   function restoreInboxTicks(ticked) {
     if (!ticked) return;
     Object.keys(ticked).forEach(function (id) {
-      var container = document.getElementById("inbox-tags-" + id);
+      var container = document.getElementById("tag-picker-" + id);
       if (!container) return;
       var wanted = ticked[id];
       container.querySelectorAll("input[type=checkbox]").forEach(function (input) {
@@ -2664,36 +2920,43 @@
     });
   }
 
-  // renderInboxTagPicker draws the tag editor for one card. Unlike the edit
-  // modal's picker — which only lists the tags the item already has, because
-  // the modal is for editing a known item — the inbox lists every known tag
-  // and checks the ones the item has. Tagging is the whole point of the
-  // inbox, so the tag to add has to be one click away rather than something
-  // the user has to create first.
+  // renderInboxTagPicker draws the tag editor for one card. It is the same
+  // short list the edit modal shows: the item's own tags (checked) plus the
+  // recommended ones (unchecked). Everything else is reached through the
+  // search field below the picker.
+  //
+  // The recommendation list only carries tags the item does not have yet —
+  // the store skips the ones it already carries — so the item's own tags are
+  // added here. Without that they would not be listed at all and could not
+  // be unticked.
   //
   // The `inbox` tag itself is never offered: it is the marker that puts the
   // item in the queue, not a label for it. Showing it would let the user
   // uncheck it by accident, and it is noise next to the tags they care about.
-  function renderInboxTagPicker(item, container) {
+  function renderInboxTagPicker(item, container, suggestedNames) {
     if (!container) return;
-    var current = item.tag_ids || [];
+    var selected = item.tag_ids || [];
     var html = "";
-    (tagsList || []).forEach(function (tag) {
-      if (tag.name === INBOX_TAG) return;
-      html += '<label class="chip"><input type="checkbox" value="' + esc(tag.id) + '"' +
-        (current.indexOf(tag.id) !== -1 ? " checked" : "") + ">" +
+    var shown = [];
+    // The item's own tags first.
+    selected.forEach(function (id) {
+      var tag = (tagsList || []).filter(function (t) { return t.id === id; })[0];
+      if (tag && tag.name === INBOX_TAG) return;
+      shown.push(id);
+      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
+        esc(tag ? tag.name : "?") + "</label>";
+    });
+    // Then the recommendations.
+    (suggestedNames || []).forEach(function (name) {
+      if (name === INBOX_TAG) return;
+      var tag = (tagsList || []).filter(function (t) { return t.name === name; })[0];
+      if (!tag) return;
+      if (shown.indexOf(tag.id) !== -1) return;
+      shown.push(tag.id);
+      html += '<label class="chip"><input type="checkbox" value="' + esc(tag.id) + '">' +
         esc(tag.name) + "</label>";
     });
-    // A tag the item has but that is not in the tag list (a stale cache) is
-    // still shown, so the editor never hides a tag the item already carries.
-    current.forEach(function (id) {
-      if ((tagsList || []).some(function (t) { return t.id === id; })) return;
-      var name = (tagsList || []).filter(function (t) { return t.id === id; })[0];
-      if (name && name.name === INBOX_TAG) return;
-      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
-        esc(name ? name.name : "?") + "</label>";
-    });
-    container.innerHTML = html || '<span class="muted">No tags yet</span>';
+    container.innerHTML = html || '<span class="muted">No tags yet. Use the search below to add one.</span>';
   }
 
   // applyInboxTags writes the tags currently checked on a card to the API as a
@@ -2708,7 +2971,7 @@
   // what takes the item out of the inbox, and the marker is not one of the
   // labels the user chose.
   function applyInboxTags(id) {
-    var container = document.getElementById("inbox-tags-" + id);
+    var container = document.getElementById("tag-picker-" + id);
     if (!container) return;
     var tagIds = Array.from(container.querySelectorAll("input:checked")).map(function (i) {
       return i.value;
@@ -2842,50 +3105,204 @@
     }).filter(function (id) { return !!id; });
   }
 
-  // addInboxTag creates a tag that does not exist yet and checks it on the
-  // card it was typed on. The tag is created through the tags API, so it
-  // becomes available on every other card too.
+  // ---- tag search ----
+  // The search field is a combobox over the known tags. Typing filters them;
+  // the arrow keys move a highlight; Enter applies the highlighted tag. When
+  // nothing matches, Enter creates the tag instead.
   //
-  // The card is not written yet: the tag is only ticked. The user still
-  // presses "Apply tags" to save the card, which keeps the flow to one
-  // deliberate write per card.
-  function addInboxTag(id) {
-    var input = document.querySelector('[data-inbox-new-tag="' + id + '"]');
-    if (!input) return;
-    var name = (input.value || "").trim().toLowerCase();
-    if (!name) { toast("Type a tag name first.", "error"); return; }
-    if (name === INBOX_TAG) {
+  // It is used in two places: on each inbox card, and in the edit modal. Both
+  // work the same way, so the search is written against a "scope" — a name
+  // that identifies the picker, the input, the results list and the prompt —
+  // rather than against one page's element ids.
+  //
+  // The field never writes to the item: it only ticks a tag in the picker.
+  // The write stays behind "Apply tags" (inbox) or "Save" (edit modal).
+
+  // The tags matching the current search, and which one is highlighted. They
+  // are kept per scope so two pickers can be searched at once without the
+  // results leaking into each other.
+  var tagSearchState = {};
+
+  // tagSearchScope returns the elements a search scope is made of. The scope
+  // name is used as the element id suffix, so a scope called "e" looks for
+  // `#tag-search-input-e`, `#tag-search-list-e` and so on.
+  function tagSearchScope(scope) {
+    return {
+      input: document.getElementById("tag-search-input-" + scope),
+      list: document.getElementById("tag-search-list-" + scope),
+      prompt: document.getElementById("tag-search-prompt-" + scope),
+      picker: document.getElementById("tag-picker-" + scope)
+    };
+  }
+
+  // tagSearchOptions are the per-scope options for the search. The inbox
+  // hides the `inbox` marker — it is the queue's own marker, not a label the
+  // user picks — while the edit modal shows it, because that is where an
+  // existing item is moved into the inbox.
+  function tagSearchOptions(scope) {
+    return { hideInbox: scope !== "e" };
+  }
+
+  // tagSearchMatches returns the tags that match the search text, best
+  // first: an exact match, then names that start with it, then names that
+  // merely contain it.
+  //
+  // Tags the picker already carries are left out — adding one of them again
+  // does nothing.
+  function tagSearchMatches(scope, query, opts) {
+    var q = (query || "").trim().toLowerCase();
+    if (!q) return [];
+    opts = opts || {};
+    var ticked = tagPickerTickedIds(scope);
+    var matches = (tagsList || []).filter(function (t) {
+      if (opts.hideInbox && t.name === INBOX_TAG) return false;
+      if (ticked.indexOf(t.id) !== -1) return false;
+      return t.name.indexOf(q) !== -1;
+    });
+    // Exact first, then prefix matches, then the rest. Within a group the
+    // order of the tag list is kept, which is alphabetical.
+    return matches.slice().sort(function (a, b) {
+      var aExact = a.name === q ? 0 : 1;
+      var bExact = b.name === q ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      var aPrefix = a.name.indexOf(q) === 0 ? 0 : 1;
+      var bPrefix = b.name.indexOf(q) === 0 ? 0 : 1;
+      if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+      return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+    });
+  }
+
+  // tagPickerTickedIds returns the tag ids currently checked in a picker.
+  function tagPickerTickedIds(scope) {
+    var el = document.getElementById("tag-picker-" + scope);
+    if (!el) return [];
+    return Array.from(el.querySelectorAll("input[type=checkbox]:checked")).map(function (i) {
+      return i.value;
+    });
+  }
+
+  // updateTagSearch re-filters the results for a scope and redraws the list
+  // and the prompt. The prompt is the "Add <what you typed>" line, shown
+  // when the typed text matches no existing tag.
+  function updateTagSearch(scope, opts) {
+    opts = opts || {};
+    var parts = tagSearchScope(scope);
+    if (!parts.input || !parts.list) return;
+    var query = (parts.input.value || "").trim().toLowerCase();
+    var matches = tagSearchMatches(scope, query, opts);
+    var state = tagSearchState[scope] || (tagSearchState[scope] = { matches: [], index: -1 });
+    state.matches = matches;
+    // The highlight follows the text: it starts on the first match.
+    state.index = matches.length ? 0 : -1;
+
+    var html = "";
+    matches.forEach(function (tag, i) {
+      html += '<li class="tag-search-item' + (i === state.index ? " is-active" : "") + '"' +
+        ' role="option" aria-selected="' + (i === state.index ? "true" : "false") + '"' +
+        ' data-tag-search-tag="' + esc(tag.id) + '" data-tag-search-name="' + esc(tag.name) + '">' +
+        esc(tag.name) + "</li>";
+    });
+    parts.list.innerHTML = html;
+    parts.list.hidden = !matches.length;
+    if (parts.input.setAttribute) {
+      parts.input.setAttribute("aria-expanded", String(!!matches.length));
+    }
+
+    // The prompt offers to create the tag that was typed. It is only shown
+    // when there is nothing to pick from the results.
+    if (parts.prompt) {
+      if (query && !matches.length) {
+        parts.prompt.hidden = false;
+        parts.prompt.innerHTML = 'Add <strong>' + esc(parts.input.value.trim()) + "</strong>";
+      } else {
+        parts.prompt.hidden = true;
+        parts.prompt.innerHTML = "";
+      }
+    }
+  }
+
+  // moveTagSearch moves the highlight through the results, wrapping around.
+  function moveTagSearch(scope, delta) {
+    var state = tagSearchState[scope];
+    if (!state || !state.matches.length) return;
+    var n = state.matches.length;
+    var index = state.index + delta;
+    if (index < 0) index = n - 1;
+    if (index >= n) index = 0;
+    state.index = index;
+    var parts = tagSearchScope(scope);
+    if (!parts.list) return;
+    var items = parts.list.querySelectorAll(".tag-search-item");
+    for (var i = 0; i < items.length; i++) {
+      var active = i === index;
+      items[i].classList.toggle("is-active", active);
+      items[i].setAttribute("aria-selected", String(active));
+    }
+    if (parts.input && parts.input.setAttribute) {
+      parts.input.setAttribute("aria-activedescendant", "tag-search-opt-" + scope + "-" + index);
+    }
+  }
+
+  // commitTagSearch applies whatever the search field is pointing at: the
+  // highlighted result, or — when nothing matched — a newly created tag.
+  function commitTagSearch(scope, opts) {
+    opts = opts || {};
+    var parts = tagSearchScope(scope);
+    if (!parts.input) return;
+    var state = tagSearchState[scope];
+    var typed = (parts.input.value || "").trim().toLowerCase();
+    // A highlighted result wins over the typed text.
+    if (state && state.index >= 0 && state.matches[state.index]) {
+      var tag = state.matches[state.index];
+      tickTag(scope, tag.id);
+      parts.input.value = "";
+      updateTagSearch(scope, opts);
+      return;
+    }
+    if (!typed) return;
+    // Nothing matched: create the tag.
+    createAndTickTag(scope, typed, opts);
+  }
+
+  // createAndTickTag creates a tag that does not exist yet and ticks it in a
+  // picker. The tag is created through the tags API, so it becomes available
+  // everywhere. The item itself is not written.
+  function createAndTickTag(scope, name, opts) {
+    opts = opts || {};
+    if (name === INBOX_TAG && opts.hideInbox) {
       toast('"inbox" is the queue marker, not a label.', "error");
       return;
     }
     // The tags API rejects an empty name and names over 40 characters; the
     // same rule is applied here so the error is immediate.
     if (name.length > 40) { toast("Tag names must be at most 40 characters.", "error"); return; }
-
     var existing = (tagsList || []).filter(function (t) { return t.name === name; })[0];
     if (existing) {
-      // The tag already exists: just tick it on this card.
-      tickInboxTag(id, existing.id);
-      input.value = "";
+      tickTag(scope, existing.id);
+      var input = tagSearchScope(scope).input;
+      if (input) input.value = "";
+      updateTagSearch(scope, opts);
       return;
     }
     if (typeof API.createTag !== "function") return;
     API.createTag(name).then(function (res) {
       if (!res.ok) { toast("Could not create the tag.", "error"); return; }
       adoptMutationToken(res);
-      // Add it to the cache so every card's picker offers it from now on.
+      // Add it to the cache so every picker offers it from now on.
       var tag = res.data || { id: "", name: name };
       if (tag.id) tagsList = tagsList.concat([tag]);
-      tickInboxTag(id, tag.id);
-      input.value = "";
+      tickTag(scope, tag.id);
+      var input = tagSearchScope(scope).input;
+      if (input) input.value = "";
+      updateTagSearch(scope, opts);
       toast('Added "' + name + '".', "success");
     }).catch(function () { toast("Network error.", "error"); });
   }
 
-  // tickInboxTag checks a tag on one card's picker, without writing it.
-  function tickInboxTag(id, tagId) {
+  // tickTag checks a tag in a picker, without writing the item.
+  function tickTag(scope, tagId) {
     if (!tagId) return;
-    var container = document.getElementById("inbox-tags-" + id);
+    var container = document.getElementById("tag-picker-" + scope);
     if (!container) return;
     var input = container.querySelector('input[type=checkbox][value="' + tagId + '"]');
     if (input) { input.checked = true; return; }

@@ -65,8 +65,7 @@ const HTML =
         '<select id="e-media-type"><option value="video">video</option></select>' +
         '<select id="e-status"><option value="planned">planned</option></select>' +
         '<input id="e-rating" type="number">' +
-        '<div id="e-tags" class="tags-picker"></div>' +
-        '<div id="e-suggestions" class="tag-suggestions"></div>' +
+        '<div id="tag-picker-e" class="tags-picker"></div>' +
         '<textarea id="e-notes"></textarea>' +
         '<textarea id="e-description"></textarea>' +
         '<textarea id="e-metadata"></textarea>' +
@@ -168,20 +167,32 @@ async function api(pathname, options) {
   card.click();
   await settle(w, 700);
 
-  // The suggestions must have been rendered.
-  const chips = w.document.getElementById("e-suggestions").querySelectorAll(".chip");
-  assert.ok(chips.length >= 1, "the edit modal shows suggestion chips");
-  const chipName = chips[0].getAttribute("data-suggest-name");
-  assert.strictEqual(chipName, "e2etag-" + stamp, "the chip carries the suggested tag name");
-  console.log("  ok - the edit modal renders the suggestion chips");
+  // The edit modal has no separate suggestion row: its picker carries the
+  // recommendations itself, as unchecked checkboxes next to the item's own
+  // (checked) tags. The target has no tags, so the suggestion is all it holds.
+  const picker = w.document.getElementById("tag-picker-e");
+  const boxes = function () {
+    return Array.from(picker.querySelectorAll("input[type=checkbox]"));
+  };
+  // The picker fills in once the recommendation request comes back.
+  for (let i = 0; i < 40 && boxes().length === 0; i++) {
+    await settle(w, 100);
+  }
+  assert.ok(boxes().length >= 1, "the edit modal's picker offers the suggested tag");
+  const suggested = boxes().filter(function (b) {
+    return b.parentNode.textContent.trim() === "e2etag-" + stamp;
+  })[0];
+  assert.ok(suggested, "the suggestion's checkbox names the seeded tag");
+  assert.ok(!suggested.checked, "the suggestion starts unchecked");
+  console.log("  ok - the edit modal's picker carries the suggestion");
 
-  // Clicking the chip must tick the tag in the picker.
-  chips[0].click();
+  // Ticking the checkbox must add the tag to the picker.
+  suggested.checked = true;
   await settle(w, 400);
-  const boxes = w.document.getElementById("e-tags").querySelectorAll("input[type=checkbox]");
-  assert.strictEqual(boxes.length, 1, "the picker has the tag");
-  assert.ok(boxes[0].checked, "the tag is ticked in the picker");
-  console.log("  ok - clicking a suggestion ticks the tag in the picker");
+  const ticked = boxes().filter(function (b) { return b.checked; });
+  assert.strictEqual(ticked.length, 1, "one tag is ticked in the picker");
+  assert.strictEqual(ticked[0], suggested, "the ticked tag is the suggested one");
+  console.log("  ok - ticking the suggestion adds the tag in the picker");
 
   // Saving must write the tag NAME, not an id.
   w.document.getElementById("edit-form").dispatchEvent(

@@ -87,7 +87,7 @@ const HTML = `<!DOCTYPE html><html><head><title>t</title></head><body>
           <option value="done">done</option>
         </select>
         <input id="e-rating" type="number">
-        <div id="e-tags" class="tags-picker"></div>
+        <div id="tag-picker-e" class="tags-picker"></div>
         <textarea id="e-notes"></textarea>
         <textarea id="e-description"></textarea>
         <textarea id="e-metadata"></textarea>

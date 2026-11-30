@@ -91,7 +91,9 @@ function boot(opts) {
     tags: opts.tags || [],
     patches: [],
     lists: [],
-    createdTags: []
+    createdTags: [],
+    suggestions: [],
+    suggestionNames: opts.suggestionNames || []
   };
 
   // No change poller in these tests: the feature under test is the queue, not
@@ -125,6 +127,19 @@ function boot(opts) {
     },
     listTags: function () {
       return Promise.resolve({ ok: true, data: server.tags.slice() });
+    },
+    itemTagSuggestions: function (id) {
+      server.suggestions.push(id);
+      // The real endpoint returns objects with a name and a score.
+      return Promise.resolve({
+        ok: true,
+        data: {
+          suggestions: server.suggestionNames.map(function (n) {
+            return { name: n, score: 3, based_on: 2 };
+          }),
+          based_on: 3
+        }
+      });
     },
     createTag: function (name) {
       var t = { id: "id-" + name, name: name };
@@ -163,9 +178,29 @@ function boot(opts) {
   return { w: w, server: server };
 }
 
-// settle waits for the promise chains the app uses to finish.
+// settle waits for the promise chains the app uses to finish. A real delay
+// is needed rather than setImmediate: the suggestion fetch goes through
+// several promise hops, and setImmediate can run before they have drained.
 function settle(w) {
-  return new Promise(function (resolve) { setImmediate(resolve); });
+  return new Promise(function (resolve) { setTimeout(resolve, 10); });
+}
+
+// settleUntil waits for a condition to hold, polling the event loop. The
+// suggestion fetch is queued and throttled, so the number of turns it takes
+// to arrive depends on how many cards are on screen; waiting for the result
+// is more reliable than waiting for a fixed number of ticks.
+function settleUntil(w, condition, label) {
+  return new Promise(function (resolve, reject) {
+    var tries = 0;
+    (function poll() {
+      tries++;
+      var ok = false;
+      try { ok = condition(); } catch (e) { ok = false; }
+      if (ok) { resolve(); return; }
+      if (tries > 50) { reject(new Error("timed out waiting for " + label)); return; }
+      setTimeout(poll, 10);
+    })();
+  });
 }
 
 function cards(w) {
@@ -189,7 +224,10 @@ function cards(w) {
           { id: "t0", name: "inbox" },
           { id: "t1", name: "fiction" },
           { id: "t2", name: "sci-fi" }
-        ]
+        ],
+        // `sci-fi` is recommended for the cards, so the picker offers it even
+        // though the item does not carry it yet.
+        suggestionNames: ["sci-fi"]
       });
       await settle(b.w);
       await settle(b.w);
@@ -209,18 +247,25 @@ function cards(w) {
       });
       assert.strictEqual(titles.join(","), "Older,Newer", "the queue keeps the server order");
 
-      // The tag picker is inline, lists every known tag except `inbox`, and
-      // has the item's own tags checked.
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      // The tag picker is inline. It holds the item's own tag (checked) and
+      // the recommended one (unchecked); everything else is reached through
+      // the search field below it. The recommendations arrive per card and are
+      // throttled, so wait for this card's picker to fill before asserting.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 2;
+      }, "the first card's tag picker");
+      var picker = b.w.document.getElementById("tag-picker-a");
       assert.ok(picker, "the card has an inline tag picker");
       var boxes = picker.querySelectorAll("input[type=checkbox]");
-      assert.strictEqual(boxes.length, 2, "the picker offers every known tag but inbox");
+      assert.strictEqual(boxes.length, 2,
+        "the picker holds the item's own tag and the recommendation");
       assert.strictEqual(boxes[0].value, "t1");
       assert.strictEqual(boxes[1].value, "t2");
       assert.strictEqual(picker.querySelector(".chip").textContent.trim(), "fiction",
         "the picker shows tag names, not ids");
       assert.ok(boxes[0].checked, "the item's existing tag is checked");
-      assert.ok(!boxes[1].checked, "a tag the item does not have is not checked");
+      assert.ok(!boxes[1].checked, "the recommended tag is offered unchecked");
 
       // The `inbox` marker is not offered anywhere in the picker.
       var offered = Array.from(boxes).map(function (x) { return x.value; });
@@ -246,13 +291,20 @@ function cards(w) {
           { id: "t0", name: "inbox" },
           { id: "t1", name: "fiction" },
           { id: "t2", name: "sci-fi" }
-        ]
+        ],
+        // `sci-fi` is recommended, so it is the second box on the card.
+        suggestionNames: ["sci-fi"]
       });
       await settle(b.w);
       await settle(b.w);
 
-      // Check the second tag on the first card, then apply.
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      // Check the second tag on the first card, then apply. Wait for the
+      // picker to be filled by the (throttled) recommendation request.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 2;
+      }, "the first card's tag picker");
+      var picker = b.w.document.getElementById("tag-picker-a");
       var boxes = picker.querySelectorAll("input[type=checkbox]");
       boxes[1].checked = true;
 
@@ -325,7 +377,9 @@ function cards(w) {
           { id: "t0", name: "inbox" },
           { id: "t1", name: "fiction" },
           { id: "t2", name: "sci-fi" }
-        ]
+        ],
+        // `sci-fi` is recommended, so it shows up as an unchecked second box.
+        suggestionNames: ["sci-fi"]
       });
       await settle(b.w);
       await settle(b.w);
@@ -333,7 +387,11 @@ function cards(w) {
       var toggle = b.w.document.getElementById("inbox-review-toggle");
       assert.ok(toggle.hidden, "the review toggle is hidden while nothing changed");
 
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 2;
+      }, "the first card's tag picker");
+      var picker = b.w.document.getElementById("tag-picker-a");
       var boxes = picker.querySelectorAll("input[type=checkbox]");
       boxes[1].checked = true;
       b.w.document.querySelector('[data-inbox-apply="a"]').click();
@@ -380,6 +438,13 @@ function cards(w) {
       await settle(b.w);
       await settle(b.w);
 
+      // The picker must be filled before Apply reads its checked boxes: until
+      // the recommendation request returns there are no checkboxes at all.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 1;
+      }, "the first card's tag picker");
+
       b.w.document.querySelector('[data-inbox-apply="a"]').click();
       await settle(b.w);
       await settle(b.w);
@@ -410,7 +475,13 @@ function cards(w) {
       await settle(b.w);
       await settle(b.w);
 
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      // Wait for the picker to be filled before touching a checkbox.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 1;
+      }, "the first card's tag picker");
+
+      var picker = b.w.document.getElementById("tag-picker-a");
       var boxes = picker.querySelectorAll("input[type=checkbox]");
       boxes[0].checked = false;
       b.w.document.querySelector('[data-inbox-apply="a"]').click();
@@ -436,7 +507,9 @@ function cards(w) {
           { id: "t0", name: "inbox" },
           { id: "t1", name: "fiction" },
           { id: "t2", name: "sci-fi" }
-        ]
+        ],
+        // A recommendation gives the card a second, unchecked box to tick.
+        suggestionNames: ["sci-fi"]
       });
       await settle(b.w);
       await settle(b.w);
@@ -445,7 +518,11 @@ function cards(w) {
       var toggle = b.w.document.getElementById("inbox-review-toggle");
 
       // Check a new tag and apply it: the panel opens to show what changed.
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 2;
+      }, "the first card's tag picker");
+      var picker = b.w.document.getElementById("tag-picker-a");
       picker.querySelectorAll("input[type=checkbox]")[1].checked = true;
       b.w.document.querySelector('[data-inbox-apply="a"]').click();
       await settle(b.w);
@@ -463,11 +540,18 @@ function cards(w) {
       // A later change records itself but does not drag the panel open again.
       var b2 = boot({
         items: [item("b", { tags: ["inbox"], tag_ids: ["t0"] })],
-        tags: [{ id: "t0", name: "inbox" }, { id: "t1", name: "fiction" }]
+        tags: [{ id: "t0", name: "inbox" }, { id: "t1", name: "fiction" }],
+        // The card has no tags of its own, so a recommendation is what gives
+        // it something to tick.
+        suggestionNames: ["fiction"]
       });
       await settle(b2.w);
       await settle(b2.w);
-      var picker2 = b2.w.document.getElementById("inbox-tags-b");
+      await settleUntil(b2.w, function () {
+        var p = b2.w.document.getElementById("tag-picker-b");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 1;
+      }, "the second card's tag picker");
+      var picker2 = b2.w.document.getElementById("tag-picker-b");
       picker2.querySelectorAll("input[type=checkbox]")[0].checked = true;
       b2.w.document.querySelector('[data-inbox-apply="b"]').click();
       await settle(b2.w);
@@ -482,7 +566,161 @@ function cards(w) {
     console.log("  " + t);
   }
 
-  // ---- a new tag can be created on a card and ticked ----
+  // ---- the search field finds an existing tag ----
+  {
+    const t = await (async function () {
+      const b = boot({
+        items: [item("a", { title: "First", tags: ["inbox"], tag_ids: ["t0"] })],
+        tags: [
+          { id: "t0", name: "inbox" },
+          { id: "t1", name: "fiction" },
+          { id: "t2", name: "sci-fi" }
+        ]
+      });
+      await settle(b.w);
+      await settle(b.w);
+
+      // The picker must have settled before the search: it only knows which
+      // tags the card "already has" from the picker's checked boxes.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.textContent.indexOf("Loading suggestions") === -1;
+      }, "the first card's tag picker");
+
+      var input = b.w.document.querySelector('[data-tag-search-scope="a"]');
+      assert.ok(input, "the card has a search field");
+      input.value = "sci";
+      input.dispatchEvent(new b.w.Event("input", { bubbles: true }));
+      await settle(b.w);
+
+      var list = b.w.document.getElementById("tag-search-list-a");
+      assert.ok(!list.hidden, "the results are shown");
+      var options = list.querySelectorAll(".tag-search-item");
+      assert.strictEqual(options.length, 1, "only the matching tag is offered");
+      assert.strictEqual(options[0].textContent.trim(), "sci-fi", "the match is right");
+      // The inbox marker is never offered.
+      assert.strictEqual(list.textContent.indexOf("inbox"), -1,
+        "the inbox marker is not in the results");
+
+      // Enter applies the highlighted match, without creating anything.
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settle(b.w);
+      await settle(b.w);
+
+      assert.strictEqual(b.server.createdTags.length, 0, "nothing was created");
+      assert.strictEqual(b.server.patches.length, 0, "the item was not written");
+      var boxes = b.w.document.getElementById("tag-picker-a")
+        .querySelectorAll("input[type=checkbox]");
+      assert.strictEqual(boxes.length, 1, "the found tag is added to the picker");
+      assert.ok(boxes[0].checked, "the found tag is ticked on the card");
+      assert.strictEqual(input.value, "", "the search field is cleared");
+
+      b.w.close();
+      return "ok - the search field finds an existing tag and Enter applies it";
+    })();
+    console.log("  " + t);
+  }
+
+  // ---- the search field hides tags the card already has ----
+  {
+    const t = await (async function () {
+      const b = boot({
+        items: [item("a", { title: "First", tags: ["inbox", "fiction"], tag_ids: ["t0", "t1"] })],
+        tags: [
+          { id: "t0", name: "inbox" },
+          { id: "t1", name: "fiction" },
+          { id: "t2", name: "fiction-adjacent" }
+        ]
+      });
+      await settle(b.w);
+      await settle(b.w);
+
+      // Wait for the picker: the search leaves out tags the picker carries, so
+      // the card's own tag must be drawn (and checked) first.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]:checked").length === 1;
+      }, "the first card's tag picker");
+
+      var input = b.w.document.querySelector('[data-tag-search-scope="a"]');
+      input.value = "fiction";
+      input.dispatchEvent(new b.w.Event("input", { bubbles: true }));
+      await settle(b.w);
+
+      var list = b.w.document.getElementById("tag-search-list-a");
+      var names = Array.from(list.querySelectorAll(".tag-search-item")).map(function (o) {
+        return o.textContent.trim();
+      });
+      assert.strictEqual(names.join(","), "fiction-adjacent",
+        "a tag the card already has is not offered again");
+
+      b.w.close();
+      return "ok - the search field hides tags the card already has";
+    })();
+    console.log("  " + t);
+  }
+
+  // ---- the arrow keys move the highlight ----
+  {
+    const t = await (async function () {
+      const b = boot({
+        items: [item("a", { title: "First", tags: ["inbox"], tag_ids: ["t0"] })],
+        tags: [
+          { id: "t0", name: "inbox" },
+          { id: "t1", name: "alpha" },
+          { id: "t2", name: "also" }
+        ]
+      });
+      await settle(b.w);
+      await settle(b.w);
+
+      // Wait for the picker to settle so the search filters against a stable
+      // set of checked tags.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.textContent.indexOf("Loading suggestions") === -1;
+      }, "the first card's tag picker");
+
+      var input = b.w.document.querySelector('[data-tag-search-scope="a"]');
+      input.value = "a";
+      input.dispatchEvent(new b.w.Event("input", { bubbles: true }));
+      await settle(b.w);
+
+      var list = b.w.document.getElementById("tag-search-list-a");
+      function activeName() {
+        var active = list.querySelector(".tag-search-item.is-active");
+        return active ? active.textContent.trim() : "";
+      }
+      assert.strictEqual(activeName(), "alpha", "the first match is highlighted");
+
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      await settle(b.w);
+      assert.strictEqual(activeName(), "also", "ArrowDown moves to the next match");
+
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      await settle(b.w);
+      assert.strictEqual(activeName(), "alpha", "ArrowUp moves back");
+
+      // Enter applies whatever is highlighted.
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      await settle(b.w);
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settle(b.w);
+      await settle(b.w);
+
+      var boxes = b.w.document.getElementById("tag-picker-a")
+        .querySelectorAll("input[type=checkbox]");
+      var ticked = Array.from(boxes).filter(function (x) { return x.checked; })
+        .map(function (x) { return x.value; });
+      assert.strictEqual(ticked.join(","), "t2", "the highlighted match was applied");
+
+      b.w.close();
+      return "ok - the arrow keys move the highlight and Enter applies it";
+    })();
+    console.log("  " + t);
+  }
+
+  // ---- a tag that does not exist is created ----
   {
     const t = await (async function () {
       const b = boot({
@@ -492,11 +730,25 @@ function cards(w) {
       await settle(b.w);
       await settle(b.w);
 
-      var input = b.w.document.querySelector('[data-inbox-new-tag="a"]');
-      assert.ok(input, "the card has a new-tag input");
-      input.value = "history";
+      // Let the picker settle first; a late recommendation redraw would
+      // otherwise rebuild it after the new tag was ticked.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.textContent.indexOf("Loading suggestions") === -1;
+      }, "the first card's tag picker");
 
-      b.w.document.querySelector('[data-inbox-add-tag="a"]').click();
+      var input = b.w.document.querySelector('[data-tag-search-scope="a"]');
+      input.value = "history";
+      input.dispatchEvent(new b.w.Event("input", { bubbles: true }));
+      await settle(b.w);
+
+      // Nothing matched, so the prompt offers to create it.
+      var prompt = b.w.document.getElementById("tag-search-prompt-a");
+      assert.ok(!prompt.hidden, "the prompt is shown when nothing matches");
+      assert.strictEqual(prompt.textContent.replace(/\s+/g, " ").trim(), "Add history",
+        "the prompt says Add <what was typed>");
+
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await settle(b.w);
       await settle(b.w);
 
@@ -505,15 +757,17 @@ function cards(w) {
         "the tag was created");
       // It is ticked on the card, but nothing was written to the item yet:
       // the user still presses "Apply tags".
-      var boxes = b.w.document.getElementById("inbox-tags-a")
+      var boxes = b.w.document.getElementById("tag-picker-a")
         .querySelectorAll("input[type=checkbox]");
       assert.strictEqual(boxes.length, 1, "the new tag is in the picker");
       assert.ok(boxes[0].checked, "the new tag is ticked on the card");
       assert.strictEqual(b.server.patches.length, 0,
         "creating a tag does not write to the item");
+      assert.strictEqual(input.value, "", "the search field is cleared");
+      assert.ok(prompt.hidden, "the prompt is gone once the tag exists");
 
       b.w.close();
-      return "ok - a new tag is created on a card and ticked, without writing";
+      return "ok - a tag that does not exist is created, ticked, without writing";
     })();
     console.log("  " + t);
   }
@@ -528,9 +782,11 @@ function cards(w) {
       await settle(b.w);
       await settle(b.w);
 
-      var input = b.w.document.querySelector('[data-inbox-new-tag="a"]');
+      var input = b.w.document.querySelector('[data-tag-search-scope="a"]');
       input.value = "inbox";
-      b.w.document.querySelector('[data-inbox-add-tag="a"]').click();
+      input.dispatchEvent(new b.w.Event("input", { bubbles: true }));
+      await settle(b.w);
+      input.dispatchEvent(new b.w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await settle(b.w);
       await settle(b.w);
 
@@ -556,12 +812,18 @@ function cards(w) {
           { id: "t0", name: "inbox" },
           { id: "t1", name: "fiction" },
           { id: "t2", name: "sci-fi" }
-        ]
+        ],
+        // A recommendation gives the card a second box to tick.
+        suggestionNames: ["sci-fi"]
       });
       await settle(b.w);
       await settle(b.w);
 
-      var picker = b.w.document.getElementById("inbox-tags-a");
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 2;
+      }, "the first card's tag picker");
+      var picker = b.w.document.getElementById("tag-picker-a");
       picker.querySelectorAll("input[type=checkbox]")[1].checked = true;
       b.w.document.querySelector('[data-inbox-apply="a"]').click();
       await settle(b.w);
@@ -582,6 +844,65 @@ function cards(w) {
 
       b.w.close();
       return "ok - the client sends tag names, never ids";
+    })();
+    console.log("  " + t);
+  }
+
+  // ---- each card fetches its recommended tags ----
+  {
+    const t = await (async function () {
+      const b = boot({
+        items: [
+          item("a", { title: "First", tags: ["inbox"], tag_ids: ["t0"] }),
+          item("b", { title: "Second", tags: ["inbox"], tag_ids: ["t0"] })
+        ],
+        tags: [
+          { id: "t0", name: "inbox" },
+          { id: "t1", name: "fiction" }
+        ],
+        suggestionNames: ["fiction"]
+      });
+      // The suggestions are fetched through a throttled queue, so the test
+      // waits for each card's picker to fill rather than for a fixed number of
+      // ticks.
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-a");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 1;
+      }, "the first card's recommendation in its picker");
+      await settleUntil(b.w, function () {
+        var p = b.w.document.getElementById("tag-picker-b");
+        return p && p.querySelectorAll("input[type=checkbox]").length === 1;
+      }, "the second card's recommendation in its picker");
+
+      // A suggestion is fetched per card.
+      assert.strictEqual(b.server.suggestions.length, 2,
+        "each card asked for its own recommendations");
+      assert.strictEqual(b.server.suggestions.join(","), "a,b",
+        "the cards asked in queue order");
+
+      // The recommendation is drawn as an unchecked checkbox inside the
+      // card's own picker. It is offered, not applied.
+      var boxes = b.w.document.getElementById("tag-picker-a")
+        .querySelectorAll("input[type=checkbox]");
+      assert.strictEqual(boxes.length, 1, "the recommendation is offered in the picker");
+      assert.strictEqual(boxes[0].value, "t1", "the recommendation is the suggested tag");
+      assert.strictEqual(boxes[0].parentNode.textContent.trim(), "fiction",
+        "the recommended checkbox names the tag");
+      assert.ok(!boxes[0].checked, "the recommendation is not ticked until it is clicked");
+
+      // Ticking the plain checkbox selects the tag without writing the item.
+      boxes[0].checked = true;
+      await settle(b.w);
+      await settle(b.w);
+
+      var after = b.w.document.getElementById("tag-picker-a")
+        .querySelectorAll("input[type=checkbox]");
+      assert.ok(after[0].checked, "ticking the recommendation ticks it");
+      assert.strictEqual(b.server.patches.length, 0,
+        "ticking a recommendation does not write the item");
+
+      b.w.close();
+      return "ok - each card fetches its recommended tags and ticking one selects it";
     })();
     console.log("  " + t);
   }

@@ -1,7 +1,9 @@
 /* Behavioural tests for tag auto-suggestions.
-   Suggestions appear below the tag picker in both the create and edit modals.
-   Clicking a suggestion chip toggles the tag in the picker, and the eventual
-   save sends tag NAMES (not ids) to the API.
+   The create modal lists its suggestions in a separate row of chips. The edit
+   modal has no such row: its picker carries the recommendations itself, as
+   ordinary unchecked checkboxes next to the item's own checked tags. Ticking a
+   suggestion adds the tag, and the eventual save sends tag NAMES (not ids) to
+   the API.
 
    Run with `npm run test:js`. */
 "use strict";
@@ -55,8 +57,7 @@ const HTML =
         '<select id="e-media-type"><option value="article">article</option></select>' +
         '<select id="e-status"><option value="planned">planned</option></select>' +
         '<input id="e-rating" type="number">' +
-        '<div id="e-tags" class="tags-picker"></div>' +
-        '<div id="e-suggestions" class="tag-suggestions" aria-label="Suggested tags"></div>' +
+        '<div id="tag-picker-e" class="tags-picker"></div>' +
         '<textarea id="e-notes"></textarea>' +
         '<textarea id="e-description"></textarea>' +
         '<textarea id="e-metadata"></textarea>' +
@@ -142,6 +143,23 @@ function settle(w) {
   return new Promise(function (resolve) { setImmediate(resolve); });
 }
 
+// settleUntil waits for a condition to hold. The edit modal's picker fills in
+// only after the recommendation request resolves, so waiting for the expected
+// checkboxes is more reliable than waiting for a fixed number of ticks.
+function settleUntil(w, condition, label) {
+  return new Promise(function (resolve, reject) {
+    var tries = 0;
+    (function poll() {
+      tries++;
+      var ok = false;
+      try { ok = condition(); } catch (e) { ok = false; }
+      if (ok) { resolve(); return; }
+      if (tries > 50) { reject(new Error("timed out waiting for " + label)); return; }
+      setTimeout(poll, 10);
+    })();
+  });
+}
+
 function click(w, el) {
   el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
 }
@@ -177,12 +195,20 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
-      await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 2;
+      }, "the suggested tag");
 
-      const chips = suggestionChips(b.w, "e-suggestions");
-      assert.strictEqual(chips.length, 1, "one suggestion chip is rendered");
-      assert.strictEqual(chips[0].getAttribute("data-suggest-name"), "tech",
-        "the chip names the suggested tag");
+      const boxes = b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]");
+      assert.strictEqual(boxes.length, 2,
+        "the picker holds the item's tag and the suggestion");
+      assert.strictEqual(boxes[0].value, "id-fiction", "the item's own tag comes first");
+      assert.ok(boxes[0].checked, "the item's own tag is checked");
+      assert.strictEqual(boxes[1].value, "id-tech",
+        "the picker offers a checkbox for the suggested tag");
+      assert.ok(!boxes[1].checked, "the suggestion starts unchecked");
+      assert.strictEqual(boxes[1].parentNode.textContent.trim(), "tech",
+        "the suggestion is named");
 
       b.w.close();
       return "ok - edit modal shows suggested tags for the opened item";
@@ -190,7 +216,7 @@ function pickerIds(w, pickerId) {
     console.log("  " + t);
   }
 
-  // ---- the "based on N similar items" note trails the chips ----
+  // ---- the "based on N similar items" note trails the picker's chips ----
   {
     const t = await (async function () {
       const b = boot({
@@ -207,23 +233,26 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
-      await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 3;
+      }, "both suggestions");
 
-      const row = b.w.document.getElementById("e-suggestions");
-      const chips = row.querySelectorAll(".chip[data-suggest-name]");
-      assert.strictEqual(chips.length, 2, "two suggestion chips are rendered");
+      const picker = b.w.document.getElementById("tag-picker-e");
+      const boxes = picker.querySelectorAll("input[type=checkbox]");
+      assert.strictEqual(boxes.length, 3,
+        "the picker holds the item's tag and both suggestions");
 
-      const note = row.querySelector(".suggest-context");
-      assert.ok(note, "the provenance note is rendered");
+      const note = picker.querySelector(".suggest-context");
+      assert.ok(note, "the provenance note is rendered inside the picker");
       assert.ok(/Based on 7 similar items/.test(note.textContent),
         "the note reports how many items the signal came from (" + note.textContent + ")");
 
       // The note comes AFTER the chips, so the tags lead and the provenance
       // follows them.
-      const children = Array.from(row.children);
+      const children = Array.from(picker.children);
       const noteIndex = children.indexOf(note);
       assert.ok(noteIndex === children.length - 1,
-        "the note is the last element in the row (got index " + noteIndex +
+        "the note is the last element in the picker (got index " + noteIndex +
         " of " + children.length + ")");
 
       // A single suggestion carries no comparison to make, so the note is
@@ -238,18 +267,20 @@ function pickerIds(w, pickerId) {
       await settle(b2.w);
       b2.w.document.querySelector('[data-action="edit"]').click();
       await settle(b2.w);
-      await settle(b2.w);
-      assert.strictEqual(b2.w.document.getElementById("e-suggestions").querySelector(".suggest-context"), null,
+      await settleUntil(b2.w, function () {
+        return b2.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 2;
+      }, "the lone suggestion");
+      assert.strictEqual(b2.w.document.getElementById("tag-picker-e").querySelector(".suggest-context"), null,
         "a lone suggestion shows no provenance note");
 
       b.w.close();
       b2.w.close();
-      return "ok - the provenance note trails the chips, and is omitted for a lone suggestion";
+      return "ok - the provenance note trails the picker's chips, and is omitted for a lone suggestion";
     })();
     console.log("  " + t);
   }
 
-  // ---- clicking a suggestion ticks it and save sends the name ----
+  // ---- ticking the suggestion in the picker adds it and save sends the name ----
   {
     const t = await (async function () {
       const b = boot({
@@ -263,18 +294,20 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 2;
+      }, "the suggested tag");
+
+      const boxes = Array.from(b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]"));
+      const box = boxes.filter(function (x) { return x.value === "id-tech"; })[0];
+      assert.ok(box, "the suggested tag has a checkbox");
+      assert.ok(!box.checked, "the suggested tag starts unticked");
+      box.checked = true;
       await settle(b.w);
 
-      const chip = suggestionChips(b.w, "e-suggestions")[0];
-      assert.ok(chip, "suggestion chip exists");
-      click(b.w, chip);
-      await settle(b.w);
-
-      assert.deepStrictEqual(pickerIds(b.w, "e-tags"), ["id-fiction", "id-tech"],
-        "the suggested tag is checked in the picker");
-      const appliedChip = suggestionChips(b.w, "e-suggestions")[0];
-      assert.strictEqual(appliedChip.getAttribute("aria-pressed"), "true",
-        "the chip is marked as applied");
+      assert.ok(box.checked, "the suggested tag is now ticked");
+      assert.deepStrictEqual(pickerIds(b.w, "tag-picker-e"), ["id-fiction", "id-tech"],
+        "the picker holds the item's tag and the newly ticked one");
 
       submit(b.w, "edit-form");
       await settle(b.w);
@@ -286,12 +319,12 @@ function pickerIds(w, pickerId) {
         "the PATCH carries the tag names");
 
       b.w.close();
-      return "ok - clicking a suggestion ticks it and save sends the tag name";
+      return "ok - ticking the suggestion in the picker adds it and save sends the tag name";
     })();
     console.log("  " + t);
   }
 
-  // ---- clicking a suggestion again unticks it ----
+  // ---- unticking the suggestion in the picker removes it ----
   {
     const t = await (async function () {
       const b = boot({
@@ -305,16 +338,19 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 1;
+      }, "the item's own tag");
+
+      const box = b.w.document.querySelector('#tag-picker-e input[value="id-fiction"]');
+      assert.ok(box, "the already-applied tag has a checkbox");
+      assert.ok(box.checked, "the already-applied tag starts ticked");
+      box.checked = false;
       await settle(b.w);
 
-      const chip = suggestionChips(b.w, "e-suggestions")[0];
-      click(b.w, chip);
-      await settle(b.w);
-      assert.deepStrictEqual(pickerIds(b.w, "e-tags"), [],
+      assert.ok(!box.checked, "the already-applied tag is no longer ticked");
+      assert.deepStrictEqual(pickerIds(b.w, "tag-picker-e"), [],
         "the already-applied tag is removed");
-      const unappliedChip = suggestionChips(b.w, "e-suggestions")[0];
-      assert.strictEqual(unappliedChip.getAttribute("aria-pressed"), "false",
-        "the chip is no longer marked as applied");
 
       submit(b.w, "edit-form");
       await settle(b.w);
@@ -325,7 +361,7 @@ function pickerIds(w, pickerId) {
         "the PATCH sends no tags");
 
       b.w.close();
-      return "ok - clicking a suggestion again unticks it";
+      return "ok - unticking the suggestion in the picker removes it";
     })();
     console.log("  " + t);
   }
@@ -459,9 +495,13 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
-      await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 2;
+      }, "the suggested tag");
 
-      click(b.w, suggestionChips(b.w, "e-suggestions")[0]);
+      const box = b.w.document.querySelector('#tag-picker-e input[value="id-tech"]');
+      assert.ok(box, "the suggested tag has a checkbox");
+      box.checked = true;
       await settle(b.w);
       submit(b.w, "edit-form");
       await settle(b.w);
@@ -504,15 +544,18 @@ function pickerIds(w, pickerId) {
 
       b.w.document.querySelector('[data-action="edit"]').click();
       await settle(b.w);
+      await settleUntil(b.w, function () {
+        return b.w.document.querySelectorAll("#tag-picker-e input[type=checkbox]").length === 2;
+      }, "the uncached suggestion");
+
+      const box = b.w.document.querySelector('#tag-picker-e input[value="id-scifi"]');
+      assert.ok(box, "the uncached suggestion has a checkbox");
+      assert.ok(!box.checked, "the uncached suggestion starts unticked");
+      box.checked = true;
+      await settle(b.w);
       await settle(b.w);
 
-      const chip = suggestionChips(b.w, "e-suggestions")[0];
-      assert.strictEqual(chip.getAttribute("data-suggest-name"), "sci-fi");
-      click(b.w, chip);
-      await settle(b.w);
-      await settle(b.w);
-
-      assert.deepStrictEqual(pickerIds(b.w, "e-tags"), ["id-fiction", "id-scifi"],
+      assert.deepStrictEqual(pickerIds(b.w, "tag-picker-e"), ["id-fiction", "id-scifi"],
         "the tag is applied after the list is fetched");
 
       submit(b.w, "edit-form");

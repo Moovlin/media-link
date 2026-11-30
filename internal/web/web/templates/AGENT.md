@@ -9,9 +9,14 @@ entry-point block named after the page (`index`, `item`, `tags`, `stats`,
   footer, and the script tags for htmx/api.js/app.js.
 - `index.html` — list/dashboard: filter form, items container, the scroll
   sentinel that triggers loading the next page, load-more button, and
-  create/edit/delete modals. Both the create and the edit modal carry a tag
-  picker (`#c-tags`, `#e-tags`) and a suggestion row below it (`#c-suggestions`,
-  `#e-suggestions`).
+  create/edit/delete modals. The create modal carries a tag picker
+  (`#c-tags`) with a suggestion row below it (`#c-suggestions`). The edit
+  modal carries a short picker (`#tag-picker-e` — the item's own tags plus
+  the recommended ones) and the tag search (`#tag-search-input-e`,
+  `#tag-search-list-e`, `#tag-search-prompt-e`); it has no separate
+  suggestion row, because the picker carries the recommendations itself. The
+  picker and the search are addressed by a "scope" suffix that `app.js`
+  shares with the inbox cards.
 - `inbox.html` — inbox page: the triage queue container and the review panel
   that lists the changes made during the session.
 - `item.html` — item detail shell plus an inline edit form.

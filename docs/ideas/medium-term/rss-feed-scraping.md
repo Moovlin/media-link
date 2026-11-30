@@ -18,8 +18,9 @@ Two new tables:
   dedupe key, with the entry URL as a fallback.
 
 A poller fetches each feed on an interval (or on demand from the UI), parses
-RSS 2.0 and Atom, and creates `media_items` with `status = planned` plus the
-feed's own tags auto-applied. Parsing uses `encoding/xml` (stdlib) and
+RSS 2.0 and Atom, and creates `media_items` with `status = planned`, the
+`inbox` tag (so the entry lands in the inbox) and the feed's own tags
+auto-applied. Parsing uses `encoding/xml` (stdlib) and
 `golang.org/x/net/html` (already a dependency) — no new modules.
 
 Conditional GETs (`ETag` / `If-Modified-Since`) avoid re-downloading unchanged
@@ -37,6 +38,9 @@ feeds, which matters once there are more than a handful of feeds.
 - The metadata fetcher's rate limiting (`internal/api/handlers/ratelimit.go`)
   is per-principal and per-minute; a background poller needs its own budget,
   since a feed can point at a large site.
+- The inbox membership rule is the `inbox` tag, not `status = planned` (see
+  `short-term/inbox-feed.md`), so a new feed entry has to carry that tag to
+  appear there; `status = planned` on its own does not.
 
 ## Open questions
 

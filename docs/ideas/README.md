@@ -7,7 +7,7 @@ separate file with its own goal, shape, open questions and rough size.
 
 | Idea | Size | File |
 |---|---|---|
-| Inbox feed with fast tag editing | 3–5 days | [short-term/inbox-feed.md](short-term/inbox-feed.md) |
+| Inbox feed with fast tag editing | 3–5 days | [short-term/inbox-feed.md](short-term/inbox-feed.md) — **implemented** |
 | Tag auto-suggestion in the UI | 2–3 days | [short-term/tag-auto-suggestion.md](short-term/tag-auto-suggestion.md) — **implemented** |
 | Auto-tag on create | 1–2 days | [short-term/auto-tag-on-create.md](short-term/auto-tag-on-create.md) |
 | Random item based on filters | 1–2 days | [short-term/random-item.md](short-term/random-item.md) |
@@ -32,24 +32,31 @@ separate file with its own goal, shape, open questions and rough size.
 
 ## Ordering and dependencies
 
-The five short-term ideas are independent except for one dependency:
+Two of the five short-term ideas are done: tag auto-suggestion and the inbox
+feed. The three that remain are independent of each other.
 
-- **Auto-tag on create reuses the similarity signal from tag auto-suggestion.**
-  Building auto-suggestion first is therefore the cheaper path; the reverse
-  order means writing the similarity query twice. Tag auto-suggestion is now
-  implemented, so `store.SuggestTags` is the signal auto-tagging should reuse.
-- Inbox feed and tag auto-suggestion both touch the tag picker. Doing them
-  together is cheaper than separately, because the picker is factored out
-  once rather than twice.
+**Auto-tag on create** is the cheapest remaining idea (1–2 days). It reuses
+`store.SuggestTags`, the similarity signal tag auto-suggestion built, so
+auto-suggestion being finished is what unblocks it; the reverse order would
+have meant writing the similarity query twice.
 
-A sensible sequence is **auto-suggestion → auto-tag → random item → inbox
-feed**: roughly 7–12 days of work. That leaves the more speculative parts (a
-dedicated inbox flag, staged rather than immediate edits) until there is real
-usage to inform them.
+**Inbox feed** ended up connected to auto-suggestion too: it uses the same
+tag-suggestion endpoint — `GET /api/v1/items/{id}/tag-suggestions` — to
+recommend tags on each card. Its membership rule is the `inbox` TAG rather
+than the `planned` status the spec first recommended; that is a deliberate
+change and it is recorded in the idea file.
 
-**Token sessions show as signed out** is independent of all of them and
-should be done first regardless: it is a few hours, and until it is fixed a
-token user sees the wrong header on every page.
+**Random item based on filters** has not been started and does not depend on
+the others.
+
+**Token sessions show as signed out** is still not fixed, and it is
+independent of all of them. It should be done first regardless: it is a few
+hours, and until it is fixed a token user sees the wrong header on every page.
+
+That leaves a sequence of **token sessions → auto-tag on create → random
+item**: a few hours, then 1–2 days each. The more speculative parts — a
+dedicated inbox flag, staged rather than immediate edits — can wait until
+there is real usage to inform them.
 
 ## Conventions used in these files
 

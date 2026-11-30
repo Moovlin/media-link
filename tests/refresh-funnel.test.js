@@ -71,7 +71,7 @@ function fixture(withTagsTable, withDetailView) {
         <textarea id="e-notes"></textarea>
         <textarea id="e-description"></textarea>
         <textarea id="e-metadata"></textarea>
-        <div id="e-tags"></div>
+        <div id="tag-picker-e"></div>
         <button type="submit">Save</button>
       </form>
     </div>
@@ -381,7 +381,7 @@ test("tag refresh with no tags table does not throw", async function () {
   assert.ok(editBtn, "edit button present for item y");
   click(w, editBtn);
   await settle(1);
-  const picker = w.document.getElementById("e-tags").textContent;
+  const picker = w.document.getElementById("tag-picker-e").textContent;
   assert.ok(picker.indexOf("music") !== -1, "the editor tag picker reflects the fresh cache");
   assert.ok(picker.indexOf("?") === -1, "no stale '?' placeholder remains in the picker");
 });

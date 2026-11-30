@@ -44,6 +44,22 @@ extra YouTube API work is needed.
   30 days)?
 - Does popping an entry remove it, or mark it consumed so it can be un-popped?
 
+## Relation to the inbox
+
+The inbox feed (implemented — see `short-term/inbox-feed.md`) is a triage
+queue of items tagged `inbox`, worked through one card at a time with inline
+tag editing, so it covers the "work through a backlog one item at a time"
+part of this idea.
+
+It is **not** a watch queue. It is a filter over items via a tag, not an
+ordered list: no user-controlled ordering, no reordering, no embedded player,
+and it cannot hold the same item twice. There is also no separate table, so it
+does not survive item deletion the way a `queue_entries` table would.
+
+The shape below — the `queue_entries` table, the `/api/v1/queue` endpoints and
+the embedded single-card player — is still what the watch-queue experience
+needs. The inbox is a triage aid, not a substitute.
+
 ## Depends on
 
 The random-item idea gives a cheap way to refill an empty queue.
