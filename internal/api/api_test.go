@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -792,5 +794,91 @@ func TestFailedMutationCarriesNoToken(t *testing.T) {
 	}
 	if stamped := invalid.Header().Get("X-Change-Token"); stamped != "" {
 		t.Errorf("400 response stamped a change token: %q", stamped)
+	}
+}
+
+// failingChangesStore fails only the change-token read. Auth still validates
+// against the wrapped store, so a request reaches the handler and fails there.
+type failingChangesStore struct {
+	store.Store
+}
+
+func (failingChangesStore) ChangeToken(context.Context) (string, error) {
+	return "", errors.New("change token unavailable")
+}
+
+// TestChangesRequestLogging pins the log level of the polled endpoint: a
+// successful poll must stay out of INFO (DEBUG only) and a failed poll must be
+// reported at ERROR.
+func TestChangesRequestLogging(t *testing.T) {
+	cfg := &config.Config{
+		DBDriver:             "sqlite",
+		DBDSN:                filepath.Join(tempDir(t), "test.db"),
+		AuthStrategies:       []string{"token"},
+		MetadataFetchEnabled: false,
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	st, err := opener.Open(context.Background(), cfg, logger)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	raw, hash, prefix, err := auth.Generate()
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	if err := st.CreateToken(context.Background(), &model.Token{
+		Name: "test", Prefix: prefix, TokenHash: hash, Scopes: []string{"read", "write"},
+	}); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	okServer, err := api.New(cfg, st, metadata.New(cfg, logger), auth.New(st, cfg, logger), logger, nil)
+	if err != nil {
+		t.Fatalf("build server: %v", err)
+	}
+	failServer, err := api.New(cfg, failingChangesStore{Store: st}, metadata.New(cfg, logger), auth.New(st, cfg, logger), logger, nil)
+	if err != nil {
+		t.Fatalf("build failing server: %v", err)
+	}
+
+	do := func(h http.Handler) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/changes", nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	requestLine := func(out string) string {
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "msg=request") {
+				return line
+			}
+		}
+		return ""
+	}
+
+	logs.Reset()
+	if rec := do(okServer.Handler); rec.Code != http.StatusOK {
+		t.Fatalf("successful changes status = %d: %s", rec.Code, rec.Body.String())
+	}
+	out := logs.String()
+	if strings.Contains(out, "level=INFO") {
+		t.Errorf("successful /changes produced an INFO record:\n%s", out)
+	}
+	line := requestLine(out)
+	if line == "" || !strings.Contains(line, "level=DEBUG") {
+		t.Errorf("successful /changes request record = %q, want level=DEBUG", line)
+	}
+
+	logs.Reset()
+	if rec := do(failServer.Handler); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("failing changes status = %d, want 500", rec.Code)
+	}
+	line = requestLine(logs.String())
+	if line == "" || !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "path=/api/v1/changes") {
+		t.Errorf("failed /changes request record = %q, want an ERROR record for /api/v1/changes", line)
 	}
 }

@@ -189,11 +189,23 @@ func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			return
 		}
-		logger.Info("request",
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", recorder.status,
 			"duration_ms", time.Since(start).Milliseconds(),
-		)
+		}
+		// Every open tab polls /changes every few seconds, so logging successful
+		// polls at INFO would bury the log in identical lines. Failures still
+		// need to stay visible at any configured level.
+		if r.URL.Path == "/api/v1/changes" {
+			if recorder.status >= http.StatusBadRequest {
+				logger.Error("request", attrs...)
+			} else {
+				logger.Debug("request", attrs...)
+			}
+			return
+		}
+		logger.Info("request", attrs...)
 	})
 }
