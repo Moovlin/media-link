@@ -24,14 +24,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Serve(w, r)
 }
 
-// MediaTypes is the single source of truth for the media type categories. It is
-// shared by the filter chips on the dashboard and the media_type selects in the
-// create/edit modals so the two always offer the same choices.
-var MediaTypes = []string{
-	"book", "movie", "tv_show", "youtube_video",
-	"article", "podcast", "audio", "website", "other",
-}
-
 // UIConfig is the small slice of server state the client needs at runtime.
 type UIConfig struct {
 	APIBase       string // base URL for API calls, e.g. "/api/v1" or "/app/api/v1"
@@ -42,7 +34,7 @@ type UIConfig struct {
 	OIDCLogoutURL string // form action that ends the OIDC session
 	MetaFetch     bool   // whether metadata fetching is enabled
 	Version       string
-	MediaTypes    []string // media type categories shared with the filter chips
+	MediaTypes    []string // canonical media types shared with the filter chips and the modals
 	NoURLTypes    []string // media types that don't need a URL
 }
 
@@ -92,7 +84,7 @@ func New(cfg *config.Config, version string) (*Handler, error) {
 			OIDCLogoutURL: cfg.UIBasePath + "/auth/oidc/logout",
 			MetaFetch:     cfg.MetadataFetchEnabled,
 			Version:       version,
-			MediaTypes:    MediaTypes,
+			MediaTypes:    model.MediaTypes,
 			NoURLTypes:    model.MediaTypesWithoutURL,
 		},
 	}
@@ -142,12 +134,13 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string) {
 		"session": "Sign in",
 	}
 	data := map[string]any{
-		"Title":      titles[name],
-		"Active":     r.URL.Path,
-		"Principal":  p,
-		"BrandText":  "🔗 Media Link",
-		"MediaLink":  h.cfg,
-		"MediaTypes": h.cfg.MediaTypes,
+		"Title":          titles[name],
+		"Active":         r.URL.Path,
+		"Principal":      p,
+		"BrandText":      "🔗 Media Link",
+		"MediaLink":      h.cfg,
+		"MediaTypes":     h.cfg.MediaTypes,
+		"FeedMediaTypes": model.FeedMediaTypes,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := h.templates.ExecuteTemplate(w, name, data); err != nil {

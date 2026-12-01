@@ -28,6 +28,13 @@
     <form id="feed-form" class="modal-body" novalidate>
       <input id="feed-url" type="url" placeholder="https://example.com/feed.xml" required>
       <input id="feed-interval" type="number" min="0" step="60" placeholder="Poll interval in seconds (0 = default)">
+      <label class="field">
+        <span class="visually-hidden">Media type</span>
+        <select id="feed-media-type">
+          <option value="">Infer from entry</option>
+          {{range .FeedMediaTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+      </label>
       <input id="feed-tags" type="text" placeholder="Tags, comma separated">
       <input id="feed-id" type="hidden">
     </form>

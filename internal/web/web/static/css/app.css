@@ -869,6 +869,16 @@ select[multiple] {
   border-color: var(--border);
 }
 
+/* A queued item is neither done nor planned: the queue is a separate axis from
+   status, so it uses the primary accent rather than the status palette, and
+   cannot be mistaken for a status of its own. It sits after the status badges
+   so the four statuses read as one group. */
+.badge.queued {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: rgba(217, 119, 6, 0.1);
+}
+
 .stars {
   color: var(--warn);
   letter-spacing: 2px;
@@ -2034,10 +2044,14 @@ select[multiple] {
   background: var(--bg);
 }
 
-/* The feed cell stacks title, URL, entry count and the last error, so the
-   table keeps the same four columns as the tags table. */
+/* The feed cell stacks title, media type, URL, entry count and the last error,
+   so the table keeps the same four columns as the tags table. */
 .feeds-table .feed-title {
   margin-bottom: 0.15rem;
+}
+
+.feeds-table .feed-type {
+  margin-left: 0.5rem;
 }
 
 .feeds-table .feed-url {

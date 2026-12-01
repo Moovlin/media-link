@@ -16,17 +16,26 @@ const APP_JS = fs.readFileSync(
 const FEEDS = [
   {
     id: "feed-1", url: "https://example.com/feed.xml", title: "Example Feed",
-    tags: ["tech", "news"], interval_seconds: 0,
+    tags: ["tech", "news"], media_type: "podcast", interval_seconds: 0,
     last_fetched_at: "2026-11-30T18:00:00Z", last_error: "",
     entry_count: 12
   },
   {
     id: "feed-2", url: "https://example.org/empty.xml", title: "",
-    tags: [], interval_seconds: 600,
+    tags: [], media_type: "", interval_seconds: 600,
     last_fetched_at: null, last_error: "404 Not Found",
     entry_count: 0
   }
 ];
+
+const MEDIA_TYPE_OPTIONS =
+  '<option value="">Infer from entry</option>' +
+  '<option value="youtube_video">youtube_video</option>' +
+  '<option value="article">article</option>' +
+  '<option value="podcast">podcast</option>' +
+  '<option value="audio">audio</option>' +
+  '<option value="website">website</option>' +
+  '<option value="other">other</option>';
 
 const PAGE_HTML =
   '<!DOCTYPE html><body>' +
@@ -39,6 +48,7 @@ const PAGE_HTML =
       '<form id="feed-form">' +
         '<input id="feed-url">' +
         '<input id="feed-interval">' +
+        '<select id="feed-media-type">' + MEDIA_TYPE_OPTIONS + '</select>' +
         '<input id="feed-tags">' +
         '<input id="feed-id" type="hidden">' +
       '</form>' +
@@ -55,16 +65,20 @@ function boot() {
   var deleted = [];
   var refreshed = [];
   var refreshPlan = [];
+  var createdFeeds = [];
+  var updatedFeeds = [];
   w.MediaLink = { UIBase: "", MetaFetch: false };
   w.MediaLinkToken = function () { return ""; };
   w.MediaLinkAPI = {
     listFeeds: function () {
       return Promise.resolve({ ok: true, data: FEEDS.slice() });
     },
-    createFeed: function () {
+    createFeed: function (body) {
+      createdFeeds.push(body);
       return Promise.resolve({ ok: true, data: {} });
     },
-    updateFeed: function () {
+    updateFeed: function (id, body) {
+      updatedFeeds.push({ id: id, body: body });
       return Promise.resolve({ ok: true, data: {} });
     },
     deleteFeed: function (id) {
@@ -92,6 +106,8 @@ function boot() {
     window: w,
     deleted: deleted,
     refreshed: refreshed,
+    createdFeeds: createdFeeds,
+    updatedFeeds: updatedFeeds,
     failRefresh: function (res) { refreshPlan.push(res); }
   };
 }
@@ -132,6 +148,49 @@ function click(w, el) {
   assert.ok(second.indexOf("Never") !== -1, "a never-fetched feed reads Never");
   assert.ok(second.indexOf("0 entries") !== -1, "zero entry count is rendered");
   console.log("  ok - empty title falls back to the URL and the last error is shown");
+
+  // --- the media type shows per row, with Auto when the feed does not pin one ---
+  assert.strictEqual(
+    rows[0].querySelector(".feed-type").textContent, "podcast",
+    "an assigned media type is shown as a badge"
+  );
+  assert.strictEqual(
+    rows[1].querySelector(".feed-type").textContent, "Auto",
+    "a feed without a type reads Auto"
+  );
+  console.log("  ok - each row shows its media type, Auto when unset");
+
+  // --- the add modal sends media_type, and an untouched select means infer ---
+  click(w, w.document.getElementById("new-feed"));
+  var typeSelect = w.document.getElementById("feed-media-type");
+  assert.ok(typeSelect, "the feed modal has a media type select");
+  assert.strictEqual(typeSelect.value, "", "a new feed defaults to Infer from entry");
+  w.document.getElementById("feed-url").value = "https://new.example/feed.xml";
+  typeSelect.value = "podcast";
+  w.document.getElementById("feed-form").dispatchEvent(
+    new w.Event("submit", { bubbles: true, cancelable: true })
+  );
+  await flush();
+  await flush();
+  assert.strictEqual(env.createdFeeds.length, 1, "saving a new feed calls createFeed once");
+  assert.strictEqual(env.createdFeeds[0].media_type, "podcast", "createFeed carries the chosen type");
+  console.log("  ok - the add modal sends the chosen media_type");
+
+  // --- editing loads the stored type into the select and saves a change ---
+  rows = body.querySelectorAll("tr[data-feed-id]");
+  click(w, rows[0].querySelector('[data-action="edit"]'));
+  typeSelect = w.document.getElementById("feed-media-type");
+  assert.strictEqual(typeSelect.value, "podcast", "the edit modal loads the stored type");
+  typeSelect.value = "article";
+  w.document.getElementById("feed-form").dispatchEvent(
+    new w.Event("submit", { bubbles: true, cancelable: true })
+  );
+  await flush();
+  await flush();
+  assert.strictEqual(env.updatedFeeds.length, 1, "saving an edited feed calls updateFeed once");
+  assert.strictEqual(env.updatedFeeds[0].id, "feed-1", "updateFeed targets the edited feed");
+  assert.strictEqual(env.updatedFeeds[0].body.media_type, "article", "updateFeed carries the new type");
+  console.log("  ok - the edit modal loads and saves the media type");
 
   // --- delete is a two-step confirmation, then calls DELETE with its id ---
   var deleteBtns = body.querySelectorAll('[data-action="delete"]');

@@ -188,6 +188,53 @@ func TestFeedValidation(t *testing.T) {
 	}
 }
 
+// TestFeedMediaTypeValidation pins the feed-specific rule: an assigned type
+// must be feed-eligible, while an empty value is accepted because it means
+// "infer each entry". A bad value names media_type in the validation problem.
+func TestFeedMediaTypeValidation(t *testing.T) {
+	env := newTestEnv(t)
+
+	invalid := env.do(t, http.MethodPost, "/api/v1/feeds",
+		`{"url":"https://example.com/feed.xml","media_type":"banana"}`, true)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid media_type status = %d, want 400: %s", invalid.Code, invalid.Body.String())
+	}
+	if !strings.Contains(invalid.Body.String(), "media_type") {
+		t.Errorf("problem = %s, want it to name media_type", invalid.Body.String())
+	}
+
+	// The link-free types are not offerable: a feed entry always has a URL, so
+	// an assigned book/movie/tv_show would produce an item unlike a hand-made
+	// one. The API, not just the modal, refuses them and says why.
+	for _, mediaType := range []string{"book", "movie", "tv_show"} {
+		rec := env.do(t, http.MethodPost, "/api/v1/feeds",
+			`{"url":"https://example.com/`+mediaType+`.xml","media_type":"`+mediaType+`"}`, true)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s media_type status = %d, want 400: %s", mediaType, rec.Code, rec.Body.String())
+		}
+		if body := rec.Body.String(); !strings.Contains(body, "does not need a link") {
+			t.Errorf("%s media_type problem = %s, want the link-free reason", mediaType, body)
+		}
+	}
+
+	feed := createFeed(t, env, `{"url":"https://example.com/feed.xml","media_type":"Podcast"}`)
+	if feed.MediaType != "podcast" {
+		t.Fatalf("media_type = %q after create, want normalized podcast", feed.MediaType)
+	}
+
+	cleared := decode[model.Feed](t, env.do(t, http.MethodPatch, "/api/v1/feeds/"+feed.ID,
+		`{"media_type":""}`, true))
+	if cleared.MediaType != "" {
+		t.Fatalf("media_type = %q after clearing, want empty", cleared.MediaType)
+	}
+
+	badPatch := env.do(t, http.MethodPatch, "/api/v1/feeds/"+feed.ID,
+		`{"media_type":"banana"}`, true)
+	if badPatch.Code != http.StatusBadRequest {
+		t.Fatalf("invalid patch media_type status = %d, want 400: %s", badPatch.Code, badPatch.Body.String())
+	}
+}
+
 // TestRefreshFeedWithoutPoller pins the disabled case: the endpoint exists but
 // explains that no poller is attached instead of failing obscurely.
 func TestRefreshFeedWithoutPoller(t *testing.T) {

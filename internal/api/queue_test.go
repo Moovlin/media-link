@@ -139,6 +139,79 @@ func TestQueueLifecycle(t *testing.T) {
 	}
 }
 
+// TestItemQueuedFlag proves list and detail report the ACTIVE queue state: a
+// fresh item is not queued, enqueueing marks it, and consuming the entry clears
+// the flag even though the consumed row stays in the history.
+func TestItemQueuedFlag(t *testing.T) {
+	env := newTestEnv(t)
+	item := createQueueItem(t, env, "Queued")
+
+	assertQueued := func(step string, want bool) {
+		t.Helper()
+		page := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items", "", true))
+		if len(page.Items) != 1 {
+			t.Fatalf("%s: list items = %d, want 1", step, len(page.Items))
+		}
+		if page.Items[0].Queued != want {
+			t.Errorf("%s: list queued = %v, want %v", step, page.Items[0].Queued, want)
+		}
+		detail := decode[model.Item](t, env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true))
+		if detail.Queued != want {
+			t.Errorf("%s: detail queued = %v, want %v", step, detail.Queued, want)
+		}
+	}
+
+	assertQueued("fresh item", false)
+
+	enqueueItem(t, env, item.ID)
+	assertQueued("after enqueue", true)
+
+	consumed := env.do(t, http.MethodPost, "/api/v1/queue/next", "", true)
+	if consumed.Code != http.StatusOK {
+		t.Fatalf("consume status = %d: %s", consumed.Code, consumed.Body.String())
+	}
+	assertQueued("after consume", false)
+
+	// The history row survives, so the cleared flag above proves only an active
+	// entry counts.
+	history := listQueue(t, env, true)
+	if len(history.Entries) != 1 || history.Entries[0].ConsumedAt == nil {
+		t.Fatalf("queue history = %+v, want the one consumed entry", history)
+	}
+}
+
+// TestItemQueuedFlagOnWrite proves the write responses carry the flag too.
+// A replace or a patch answers with the item it just wrote, so that answer
+// must describe the item as it is now rather than as it was before the write.
+func TestItemQueuedFlagOnWrite(t *testing.T) {
+	env := newTestEnv(t)
+	item := createQueueItem(t, env, "Queued")
+	enqueueItem(t, env, item.ID)
+
+	patched := decode[model.Item](t, env.do(t, http.MethodPatch, "/api/v1/items/"+item.ID,
+		`{"notes":"a note"}`, true))
+	if !patched.Queued {
+		t.Error("patch response queued = false, want true for a queued item")
+	}
+
+	replaced := decode[model.Item](t, env.do(t, http.MethodPut, "/api/v1/items/"+item.ID,
+		`{"title":"Queued","url":"https://example.com/queued"}`, true))
+	if !replaced.Queued {
+		t.Error("replace response queued = false, want true for a queued item")
+	}
+
+	// Once the entry is consumed the write answers have to say so as well.
+	consumed := env.do(t, http.MethodPost, "/api/v1/queue/next", "", true)
+	if consumed.Code != http.StatusOK {
+		t.Fatalf("consume status = %d: %s", consumed.Code, consumed.Body.String())
+	}
+	patched = decode[model.Item](t, env.do(t, http.MethodPatch, "/api/v1/items/"+item.ID,
+		`{"notes":"another note"}`, true))
+	if patched.Queued {
+		t.Error("patch response queued = true, want false after the entry was consumed")
+	}
+}
+
 // TestQueueCreateErrors pins the three rejection paths of a queue add.
 func TestQueueCreateErrors(t *testing.T) {
 	env := newTestEnv(t)

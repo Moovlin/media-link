@@ -9,7 +9,9 @@ create/replace/patch share the same checks.
   `PatchItemRequest`, `CreateTagRequest`, `FetchMetadataRequest` (`url`,
   `item_id`, `overwrite`).
 - Validators: `ValidateURL` (absolute http(s)), `ValidateMediaType` (lowercase
-  slug ≤ 40, default `other`), `ValidateStatus` (`planned`/`in_progress`/
+  slug ≤ 40, default `other`), `ValidateFeedMediaType` (feed-eligible type or
+  empty for per-entry inference; link-free types are rejected), `ValidateStatus`
+  (`planned`/`in_progress`/
   `done`/`archived`, default `planned`), `ValidateRating` (1–5 or nil),
   `NormalizeTags` (trim/lowercase/dedupe, ≤ 50 tags, ≤ 40 chars each),
   `ValidateMetadata` (JSON-serializable, ≤ 16 KiB), `ValidateTag`, and

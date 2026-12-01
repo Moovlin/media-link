@@ -10,6 +10,7 @@ type Item struct {
 	URL          string         `json:"url"`
 	MediaType    string         `json:"media_type"`
 	Status       string         `json:"status"`
+	Queued       bool           `json:"queued"`
 	Rating       *int           `json:"rating"`
 	Notes        string         `json:"notes"`
 	Description  string         `json:"description"`
@@ -138,6 +139,7 @@ type Feed struct {
 	URL           string   `json:"url"`
 	Title         string   `json:"title"`
 	Tags          []string `json:"tags"`
+	MediaType     string   `json:"media_type"`
 	IntervalSecs  int      `json:"interval_seconds"`
 	ETag          string   `json:"etag"`
 	LastModified  string   `json:"last_modified"`
@@ -176,6 +178,25 @@ type QueueEntry struct {
 	Item       *Item   `json:"item,omitempty"`
 }
 
+// MediaTypes is the single source of truth for the media type categories. It
+// is shared by the filter chips on the dashboard and the media_type selects in
+// the create/edit modals. FeedMediaTypes derives the subset a subscription may
+// pin, because a feed entry always has a URL.
+var MediaTypes = []string{
+	"book", "movie", "tv_show", "youtube_video",
+	"article", "podcast", "audio", "website", "other",
+}
+
+// IsValidMediaType reports whether value is one of the canonical MediaTypes.
+func IsValidMediaType(value string) bool {
+	for _, candidate := range MediaTypes {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
+}
+
 // MediaTypesWithoutURL are categories whose items don't require a link.
 var MediaTypesWithoutURL = []string{"book", "movie", "tv_show"}
 
@@ -187,4 +208,32 @@ func MediaTypeNeedsURL(mediaType string) bool {
 		}
 	}
 	return true
+}
+
+// FeedMediaTypes are the categories a feed may pin: the canonical types minus
+// the link-free ones. A feed entry always carries a URL, so assigning `book`,
+// `movie` or `tv_show` would create an item unlike a hand-created one. The list
+// is filtered from MediaTypes through MediaTypeNeedsURL so the canonical set
+// stays defined once.
+var FeedMediaTypes = mediaTypesWithURL(MediaTypes)
+
+func mediaTypesWithURL(types []string) []string {
+	out := make([]string, 0, len(types))
+	for _, candidate := range types {
+		if MediaTypeNeedsURL(candidate) {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// IsValidFeedMediaType reports whether value is one of the feed-eligible
+// FeedMediaTypes.
+func IsValidFeedMediaType(value string) bool {
+	for _, candidate := range FeedMediaTypes {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
 }

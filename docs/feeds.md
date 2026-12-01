@@ -28,19 +28,22 @@ fetched automatically (the refresh endpoint answers 503).
 
 ## 1. What a subscription does
 
-A feed is one row with a URL, a title, its tags and an optional poll interval.
-The poller sweeps the list on the global interval, and each feed is polled only
-when it is **due** — its `last_fetched_at` is older than its own interval, or
-the global one when the feed has none. A feed that is not due is skipped without
-a request.
+A feed is one row with a URL, a title, its tags, an optional media type and an
+optional poll interval. The poller sweeps the list on the global interval, and
+each feed is polled only when it is **due** — its `last_fetched_at` is older
+than its own interval, or the global one when the feed has none. A feed that is
+not due is skipped without a request.
 
 A new entry becomes an item with:
 
 - **Title** — the entry title, or the entry URL when it has no title.
 - **URL** — the entry link.
-- **Media type** — inferred: `youtube_video` for a YouTube watch/shorts/embed or
-  `youtu.be` link, `podcast` when the entry carries an audio enclosure,
-  otherwise `article`.
+- **Media type** — the feed's assigned `media_type` when set; otherwise inferred:
+  `youtube_video` for a YouTube watch/shorts/embed or `youtu.be` link,
+  `podcast` when the entry carries an audio enclosure, otherwise `article`. The
+  assignable types are `youtube_video`, `article`, `podcast`, `audio`, `website`
+  and `other`: `book`, `movie` and `tv_show` do not need a link, and a feed entry
+  always has one, so they are rejected.
 - **Status** — `planned`.
 - **Description** — the entry summary (HTML stripped).
 - **Thumbnail** — the entry image, when it is an absolute `http(s)` URL.
@@ -51,6 +54,9 @@ A new entry becomes an item with:
 The item's metadata comes from the feed itself. There is **no per-entry page
 fetch**: the feed already says what the entry is, and fetching every linked page
 would turn one poll into hundreds of requests.
+
+An assigned media type affects only entries created from then on. Existing
+items keep the type they were created with; changing the feed does not backfill.
 
 ## 2. Behaviour decisions
 
@@ -111,14 +117,14 @@ All routes need the usual authentication.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/feeds` | List subscriptions, title order |
-| `POST` | `/api/v1/feeds` | Subscribe; a duplicate URL is `409` |
-| `PATCH` | `/api/v1/feeds/{id}` | Edit tags and/or interval |
+| `POST` | `/api/v1/feeds` | Subscribe; optional `media_type`; a duplicate URL is `409` |
+| `PATCH` | `/api/v1/feeds/{id}` | Edit tags, interval and/or media type |
 | `DELETE` | `/api/v1/feeds/{id}` | Unsubscribe (`204`) |
 | `POST` | `/api/v1/feeds/{id}/refresh` | Poll one feed now; returns `{"created": n}` |
 
 The refresh endpoint answers `503` when the poller is not enabled. The web UI at
-`/feeds` wraps these: add or remove a feed, edit its tags, set an interval, and
-refresh one on demand.
+`/feeds` wraps these: add or remove a feed, edit its tags, set an interval and
+media type, and refresh one on demand.
 
 ## 5. Security notes
 

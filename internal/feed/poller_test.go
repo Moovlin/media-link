@@ -416,6 +416,63 @@ func TestYouTubeEntryBecomesYouTubeVideo(t *testing.T) {
 	}
 }
 
+func TestFeedMediaTypeOverridesEntryInference(t *testing.T) {
+	source := &model.Feed{ID: "feed-1", URL: "https://example.com/feed.xml", MediaType: "podcast"}
+	// A timestamp in the past makes this a later poll, so the entries below are
+	// created rather than recorded as the initial batch.
+	source.LastFetchedAt = stringPtr(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano))
+	st := newFakeStore(source)
+	fetcher := newFakeFetcher()
+	fetcher.set(source.URL, &feed.FetchResult{Feed: &feed.Feed{Entries: []feed.Entry{
+		{GUID: "video", URL: "https://www.youtube.com/watch?v=abc"},
+		{GUID: "episode", URL: "https://example.com/episode", Enclosure: "https://example.com/episode.mp3"},
+		{GUID: "post", URL: "https://example.com/post"},
+	}}})
+
+	poller := feed.New(st, fetcher, testConfig(), quietLogger())
+	poller.PollOnce(context.Background())
+
+	items := st.created()
+	if len(items) != 3 {
+		t.Fatalf("created %d items, want 3", len(items))
+	}
+	for _, item := range items {
+		if item.MediaType != "podcast" {
+			t.Errorf("%s: media type = %q, want the feed's podcast override", item.URL, item.MediaType)
+		}
+	}
+}
+
+func TestFeedWithoutMediaTypeInfersEachEntry(t *testing.T) {
+	source := &model.Feed{ID: "feed-1", URL: "https://example.com/feed.xml"}
+	source.LastFetchedAt = stringPtr(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano))
+	st := newFakeStore(source)
+	fetcher := newFakeFetcher()
+	fetcher.set(source.URL, &feed.FetchResult{Feed: &feed.Feed{Entries: []feed.Entry{
+		{GUID: "video", URL: "https://www.youtube.com/watch?v=abc"},
+		{GUID: "episode", URL: "https://example.com/episode", Enclosure: "https://example.com/episode.mp3"},
+		{GUID: "post", URL: "https://example.com/post"},
+	}}})
+
+	poller := feed.New(st, fetcher, testConfig(), quietLogger())
+	poller.PollOnce(context.Background())
+
+	items := st.created()
+	if len(items) != 3 {
+		t.Fatalf("created %d items, want 3", len(items))
+	}
+	want := map[string]string{
+		"https://www.youtube.com/watch?v=abc": "youtube_video",
+		"https://example.com/episode":         "podcast",
+		"https://example.com/post":            "article",
+	}
+	for _, item := range items {
+		if got := item.MediaType; got != want[item.URL] {
+			t.Errorf("%s: media type = %q, want %q", item.URL, got, want[item.URL])
+		}
+	}
+}
+
 func TestMediaTypeFor(t *testing.T) {
 	cases := []struct {
 		name  string

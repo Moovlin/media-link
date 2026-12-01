@@ -311,6 +311,55 @@ func TestMediaTypeSelectMatchesFilterSelect(t *testing.T) {
 	}
 }
 
+// TestFeedMediaTypeSelect pins the feed modal's media type select: an empty
+// "infer per entry" option plus every feed-eligible category, once each. The
+// six names are literal because the server-rendered markup is under test;
+// reading model.FeedMediaTypes here would also pass when that list itself
+// empties. The link-free types are absent by design, and the test pins that.
+func TestFeedMediaTypeSelect(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+	body := render(t, h, "/feeds", false)
+
+	start := strings.Index(body, `<select id="feed-media-type">`)
+	if start < 0 {
+		t.Fatal(`missing <select id="feed-media-type">`)
+	}
+	end := start + strings.Index(body[start:], `</select>`) + len(`</select>`)
+	block := body[start:end]
+
+	// The infer option's label is copy, but its empty value is the contract with
+	// app.js, so only the value is pinned.
+	if !strings.Contains(block, `<option value="">`) {
+		t.Error("feed media type select is missing the empty-value infer option")
+	}
+
+	optionRe := regexp.MustCompile(`<option value="([^"]*)"`)
+	var types []string
+	infer := 0
+	for _, m := range optionRe.FindAllStringSubmatch(block, -1) {
+		if m[1] == "" {
+			infer++
+			continue
+		}
+		types = append(types, m[1])
+	}
+	if infer != 1 {
+		t.Errorf("empty-value infer options = %d, want exactly 1", infer)
+	}
+
+	want := []string{"youtube_video", "article", "podcast", "audio", "website", "other"}
+	if len(types) != len(want) {
+		t.Errorf("feed media type options = %d (%v), want %d", len(types), types, len(want))
+	}
+	if !reflect.DeepEqual(types, want) {
+		t.Errorf("feed media type options = %v, want %v", types, want)
+	}
+}
+
 // TestNoURLTypesInClientConfig ensures the client receives the canonical list
 // of media types that don't need a link, and that both modals render a
 // toggleable URL field wrapper.

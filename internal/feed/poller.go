@@ -243,10 +243,16 @@ func (p *Poller) itemFor(source *model.Feed, entry Entry) *model.Item {
 	}
 
 	fetchedAt := p.now().UTC().Format(time.RFC3339Nano)
+	// A feed can pin one type for everything it publishes; otherwise each entry
+	// is classified on its own (YouTube, podcast enclosure, article).
+	mediaType := source.MediaType
+	if mediaType == "" {
+		mediaType = MediaTypeFor(entry)
+	}
 	return &model.Item{
 		Title:        title,
 		URL:          entry.URL,
-		MediaType:    MediaTypeFor(entry),
+		MediaType:    mediaType,
 		Status:       "planned",
 		Description:  entry.Summary,
 		ThumbnailURL: absoluteHTTPURL(entry.ImageURL),

@@ -93,12 +93,14 @@ type CreateFeedRequest struct {
 	URL          string   `json:"url"`
 	Tags         []string `json:"tags"`
 	IntervalSecs int      `json:"interval_seconds"`
+	MediaType    string   `json:"media_type"`
 }
 
 // UpdateFeedRequest is the body of PATCH /feeds/{id}.
 type UpdateFeedRequest struct {
 	Tags         Optional[[]string] `json:"tags"`
 	IntervalSecs Optional[int]      `json:"interval_seconds"`
+	MediaType    Optional[string]   `json:"media_type"`
 }
 
 // CreateQueueEntryRequest is the body of a queue-add request.
@@ -154,6 +156,26 @@ func ValidateFeedInterval(secs int) (int, error) {
 		return 0, fmt.Errorf("must be 0 for the default or between %d and %d seconds", minFeedInterval, maxFeedInterval)
 	}
 	return secs, nil
+}
+
+// ValidateFeedMediaType checks the type a feed assigns to the items it creates.
+// An empty value is valid and means "infer per entry", so unlike
+// ValidateMediaType it never defaults to "other": that would turn off the
+// inference for the whole feed. The link-free types are rejected because a feed
+// entry always has a URL.
+func ValidateFeedMediaType(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return "", nil
+	}
+	if !model.IsValidFeedMediaType(value) {
+		if model.IsValidMediaType(value) {
+			return "", fmt.Errorf("%s does not need a link and a feed entry always has one; use one of %s",
+				value, strings.Join(model.FeedMediaTypes, ", "))
+		}
+		return "", fmt.Errorf("must be one of %s", strings.Join(model.FeedMediaTypes, ", "))
+	}
+	return value, nil
 }
 
 // ValidateQueueItemID checks that a queue-add request names an item.

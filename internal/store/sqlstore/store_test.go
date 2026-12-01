@@ -916,6 +916,61 @@ func TestCreateFeedDefaults(t *testing.T) {
 	if read.LastFetchedAt != nil {
 		t.Fatalf("last_fetched_at = %v, want nil", read.LastFetchedAt)
 	}
+	if read.MediaType != "" {
+		t.Fatalf("media_type = %q, want an empty value that keeps per-entry inference", read.MediaType)
+	}
+}
+
+// TestFeedMediaTypeRoundTrip covers the whole feed path for the optional media
+// type: create, get, list and update. An empty value must survive unchanged so
+// the poller keeps inferring each entry.
+func TestFeedMediaTypeRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml", MediaType: "podcast"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	read, err := st.GetFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("get feed: %v", err)
+	}
+	if read.MediaType != "podcast" {
+		t.Fatalf("media_type = %q after create, want podcast", read.MediaType)
+	}
+
+	feeds, err := st.ListFeeds(ctx)
+	if err != nil {
+		t.Fatalf("list feeds: %v", err)
+	}
+	if len(feeds) != 1 || feeds[0].MediaType != "podcast" {
+		t.Fatalf("list feeds media_type = %#v, want podcast", feeds)
+	}
+
+	feed.MediaType = "article"
+	if err := st.UpdateFeed(ctx, feed); err != nil {
+		t.Fatalf("update feed: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after update: %v", err)
+	}
+	if read.MediaType != "article" {
+		t.Fatalf("media_type = %q after update, want article", read.MediaType)
+	}
+
+	// Clearing the type returns to inference; it must not fall back to "other".
+	feed.MediaType = ""
+	if err := st.UpdateFeed(ctx, feed); err != nil {
+		t.Fatalf("update feed to auto: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after clearing: %v", err)
+	}
+	if read.MediaType != "" {
+		t.Fatalf("media_type = %q after clearing, want empty", read.MediaType)
+	}
 }
 
 // TestCreateFeedDuplicateURL is the handler's 409: a second subscription for a
@@ -1548,6 +1603,79 @@ func TestListQueueEntriesActiveThenConsumed(t *testing.T) {
 	}
 	if all[2].ConsumedAt == nil || all[3].ConsumedAt == nil {
 		t.Fatal("consumed entries are missing consumed_at")
+	}
+}
+
+// TestItemQueuedFlagTracksActiveEntry keeps the item-level flag honest at the
+// store layer: list and detail agree with the active queue, a consumed entry
+// clears it, and the item attached to a history entry is not queued.
+func TestItemQueuedFlagTracksActiveEntry(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	queued := queueItem(t, st, "queued", nil)
+	idle := queueItem(t, st, "idle", nil)
+	entry, err := st.CreateQueueEntry(ctx, queued.ID)
+	if err != nil {
+		t.Fatalf("create queue entry: %v", err)
+	}
+
+	page, err := st.ListItems(ctx, model.ItemFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("list items: %v", err)
+	}
+	flags := make(map[string]bool, len(page.Items))
+	for _, item := range page.Items {
+		flags[item.ID] = item.Queued
+	}
+	if !flags[queued.ID] {
+		t.Error("ListItems queued flag = false for the enqueued item, want true")
+	}
+	if flags[idle.ID] {
+		t.Error("ListItems queued flag = true for an unqueued item, want false")
+	}
+
+	for _, tc := range []struct {
+		item *model.Item
+		want bool
+	}{{queued, true}, {idle, false}} {
+		got, err := st.GetItem(ctx, tc.item.ID)
+		if err != nil {
+			t.Fatalf("get item %q: %v", tc.item.Title, err)
+		}
+		if got.Queued != tc.want {
+			t.Errorf("GetItem(%q).Queued = %v, want %v", tc.item.Title, got.Queued, tc.want)
+		}
+	}
+
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active queue: %v", err)
+	}
+	if len(active) != 1 || active[0].Item == nil || !active[0].Item.Queued {
+		t.Fatalf("active entry item = %+v, want a queued item", active)
+	}
+
+	if _, err := st.ConsumeQueueEntry(ctx, entry.ID); err != nil {
+		t.Fatalf("consume entry: %v", err)
+	}
+	got, err := st.GetItem(ctx, queued.ID)
+	if err != nil {
+		t.Fatalf("get consumed item: %v", err)
+	}
+	if got.Queued {
+		t.Error("GetItem queued = true after consuming, want false")
+	}
+
+	all, err := st.ListQueueEntries(ctx, true)
+	if err != nil {
+		t.Fatalf("list queue with history: %v", err)
+	}
+	if len(all) != 1 || all[0].ConsumedAt == nil {
+		t.Fatalf("queue history = %+v, want the one consumed entry", all)
+	}
+	if all[0].Item == nil || all[0].Item.Queued {
+		t.Errorf("consumed entry item = %+v, want queued=false", all[0].Item)
 	}
 }
 

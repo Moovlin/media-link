@@ -9,7 +9,10 @@ Highlights:
 - Items: transactional create/update with tag replacement (`ensureTagIDs` upserts
   tags by normalized name; `media_tags` join is rewritten each time);
   `scanItem` decodes nullable rating/fetched_at and JSON metadata; `GetItem` and
-  `ListItems` load tag names **and** IDs via `loadTags`.
+  `ListItems` load tag names **and** IDs via `loadTags`. `GetItem`, `ListItems`
+  and `loadItemsByIDs` also set `Item.Queued` from one batched `queue_entries`
+  lookup of active (unconsumed) entries, so list and detail responses report
+  whether an item is currently in the watch queue.
 - `ListItems` builds filtered SQL (search over title/url/notes/description, type/
   status/tag/rating filters) and implements keyset/cursor pagination with
   base64-encoded `{value,id}` cursors; sort keys: created_at, updated_at, title,
@@ -27,7 +30,8 @@ Highlights:
   list, revoke, touch `last_used_at`.
 - Feeds: `CreateFeed`/`GetFeed`/`GetFeedByURL`/`ListFeeds`/`UpdateFeed`/
   `DeleteFeed` keep the subscription, with `tags` JSON-encoded like item
-  metadata. `CreateFeed` maps a unique `url` collision (the two dialects word it
+  metadata and an optional `media_type` the poller applies to new items.
+  `CreateFeed` maps a unique `url` collision (the two dialects word it
   differently) to `store.ErrDuplicate`. `RecordFeedFetch` writes the conditional
   GET validators, the fetch time and the last error in one statement.
   `SeenFeedEntries` reports which GUIDs the feed has already seen;

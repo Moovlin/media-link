@@ -290,6 +290,11 @@ func (s *SQLStore) GetItem(ctx context.Context, id string) (*model.Item, error) 
 	if item.TagIDs == nil {
 		item.TagIDs = []string{}
 	}
+	queued, err := s.activeQueuedItemIDs(ctx, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	item.Queued = queued[id]
 	return item, nil
 }
 
@@ -345,7 +350,19 @@ func (s *SQLStore) UpdateItem(ctx context.Context, item *model.Item) error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// The queued flag is derived, not stored, so the caller's copy of the item
+	// has to be refreshed before it is handed back: a replace or patch
+	// response must describe the item as it is now, not as it was before the
+	// write.
+	queued, err := s.activeQueuedItemIDs(ctx, []string{item.ID})
+	if err != nil {
+		return err
+	}
+	item.Queued = queued[item.ID]
+	return nil
 }
 
 // DeleteItem removes an item and its tag links.
@@ -551,6 +568,13 @@ func (s *SQLStore) ListItems(ctx context.Context, f model.ItemFilter) (*model.Pa
 		if page.Items[i].TagIDs == nil {
 			page.Items[i].TagIDs = []string{}
 		}
+	}
+	queued, err := s.activeQueuedItemIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range page.Items {
+		page.Items[i].Queued = queued[page.Items[i].ID]
 	}
 	return page, nil
 }
@@ -1346,7 +1370,7 @@ func selectTokens(tokens map[string]bool, n int) []string {
 
 // feedColumns lists the feeds columns selected for every feed query, in the
 // order scanFeed expects them.
-const feedColumns = `id, url, title, tags, interval_seconds, etag, last_modified,
+const feedColumns = `id, url, title, tags, media_type, interval_seconds, etag, last_modified,
 	last_fetched_at, last_error, entry_count, created_at, updated_at`
 
 // decodeFeedTags reads the JSON array stored in feeds.tags. A feed always
@@ -1396,7 +1420,7 @@ func scanFeed(row scanner) (*model.Feed, error) {
 	var fetched sql.NullString
 
 	err := row.Scan(
-		&feed.ID, &feed.URL, &feed.Title, &tags, &feed.IntervalSecs,
+		&feed.ID, &feed.URL, &feed.Title, &tags, &feed.MediaType, &feed.IntervalSecs,
 		&feed.ETag, &feed.LastModified, &fetched, &feed.LastError,
 		&feed.EntryCount, &feed.CreatedAt, &feed.UpdatedAt,
 	)
@@ -1434,10 +1458,10 @@ func (s *SQLStore) CreateFeed(ctx context.Context, feed *model.Feed) error {
 
 	_, err := s.db.ExecContext(ctx, s.dialect.Query(`
 		INSERT INTO feeds
-		(id, url, title, tags, interval_seconds, etag, last_modified,
+		(id, url, title, tags, media_type, interval_seconds, etag, last_modified,
 		 last_fetched_at, last_error, entry_count, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		feed.ID, feed.URL, feed.Title, encodeFeedTags(feed.Tags), feed.IntervalSecs,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		feed.ID, feed.URL, feed.Title, encodeFeedTags(feed.Tags), feed.MediaType, feed.IntervalSecs,
 		feed.ETag, feed.LastModified, feed.LastFetchedAt, feed.LastError,
 		feed.EntryCount, feed.CreatedAt, feed.UpdatedAt,
 	)
@@ -1486,9 +1510,10 @@ func (s *SQLStore) ListFeeds(ctx context.Context) ([]model.Feed, error) {
 }
 
 // UpdateFeed replaces the fields the user can edit: the tag set, the title the
-// feed advertises and the poll interval override. updated_at is stamped here
-// because the handlers load the existing row and pass it straight back; keeping
-// the old value would make the feed look untouched.
+// feed advertises, the media type its new items get and the poll interval
+// override. updated_at is stamped here because the handlers load the existing
+// row and pass it straight back; keeping the old value would make the feed look
+// untouched.
 func (s *SQLStore) UpdateFeed(ctx context.Context, feed *model.Feed) error {
 	if feed.Tags == nil {
 		feed.Tags = []string{}
@@ -1496,9 +1521,9 @@ func (s *SQLStore) UpdateFeed(ctx context.Context, feed *model.Feed) error {
 	feed.UpdatedAt = nowString()
 
 	result, err := s.db.ExecContext(ctx, s.dialect.Query(`
-		UPDATE feeds SET tags = ?, title = ?, interval_seconds = ?, updated_at = ?
+		UPDATE feeds SET tags = ?, title = ?, media_type = ?, interval_seconds = ?, updated_at = ?
 		WHERE id = ?`),
-		encodeFeedTags(feed.Tags), feed.Title, feed.IntervalSecs, feed.UpdatedAt, feed.ID,
+		encodeFeedTags(feed.Tags), feed.Title, feed.MediaType, feed.IntervalSecs, feed.UpdatedAt, feed.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("update feed: %w", err)
@@ -1667,6 +1692,38 @@ func scanQueueEntry(row scanner) (*model.QueueEntry, error) {
 	return &entry, nil
 }
 
+// activeQueuedItemIDs returns the subset of ids that currently have an active
+// watch-queue entry. The flag is derived in a separate batched query rather than
+// a JOIN because itemColumns/scanItem are shared by every item query, and
+// touching them would ripple into unrelated call sites. An item appears here at
+// most once: queue_entries.item_id is unique, and a consumed row never
+// coexists with an active one for the same item.
+func (s *SQLStore) activeQueuedItemIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	queued := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return queued, nil
+	}
+	clause, args := inClause(ids)
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(
+		"SELECT item_id FROM queue_entries WHERE consumed_at IS NULL AND item_id IN ("+clause+")"), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		queued[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return queued, nil
+}
+
 // loadItemsByIDs loads a batch of items with their tags in two queries (one for
 // the rows, one for the tags) instead of one round trip per entry. The result is
 // keyed by item ID so callers can attach each item to its queue entry.
@@ -1721,6 +1778,13 @@ func (s *SQLStore) loadItemsByIDs(ctx context.Context, ids []string) (map[string
 		if item.TagIDs == nil {
 			item.TagIDs = []string{}
 		}
+	}
+	queued, err := s.activeQueuedItemIDs(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		item.Queued = queued[item.ID]
 	}
 	return out, nil
 }

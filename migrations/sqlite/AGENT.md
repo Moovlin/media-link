@@ -25,6 +25,11 @@ The column is what lets a tag *rename* move the cross-tab change token; the inde
 primary key, the item it became, the entry `url`, fetched time, cascading on
 feed delete) with `idx_feed_items_url` for the global dedupe lookup.
 
+`0006_feed_media_type.up.sql` adds `feeds.media_type` (`TEXT NOT NULL DEFAULT ''`)
+so a subscription can pin the type of the items it creates. An empty value keeps
+the per-entry inference, so the default is the empty string rather than a
+concrete category.
+
 Timestamps are RFC3339Nano UTC TEXT. Add new versions here in lockstep with the
 Postgres migration directory.
 

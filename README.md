@@ -8,12 +8,13 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - Filtering by query text, media type, tag, status and rating, with cursor pagination
 - An inbox page (`/inbox`): a queue of items tagged `inbox`, oldest first, with inline tag editing that advances card by card and a review panel that can revert the changes
 - A queue page (`/queue`): an ordered watch queue worked through one item at a time, with the current item embedded, a reorderable "Up next" list and a restorable consumed history
+- Item cards mark the items that are already in the queue, so the queue state is visible without opening the queue page
 - Tag suggestions in the create and edit modals, derived from the tags of similar items
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
 - Optional webhook notification (e.g. a Home Assistant automation) when the inbox reaches a configurable number of untriaged items
-- Optional RSS/Atom feed subscriptions (`/feeds`): new entries appear as items tagged `inbox` plus the feed's own tags, with conditional GET and global URL dedupe
+- Optional RSS/Atom feed subscriptions (`/feeds`): new entries appear as items tagged `inbox` plus the feed's own tags, with an optional per-feed media type, conditional GET and global URL dedupe
 - Cross-tab sync: open tabs poll a change token and refresh themselves when another tab writes, animating the difference instead of redrawing the whole list
 - API tokens with hashed storage and a CLI for create/list/revoke
 - API tokens, native OIDC/passkey sign-in (Pocket ID) and trusted reverse-proxy header auth; Cloudflare Tunnel ready
@@ -62,8 +63,8 @@ All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid
 | `DELETE` | `/api/v1/tags/{id}` | Delete a tag |
 | `POST` | `/api/v1/metadata/fetch` | Fetch metadata for a URL |
 | `GET` | `/api/v1/feeds` | List feed subscriptions |
-| `POST` | `/api/v1/feeds` | Subscribe to a feed |
-| `PATCH` | `/api/v1/feeds/{id}` | Edit a feed's tags or interval |
+| `POST` | `/api/v1/feeds` | Subscribe to a feed (optional `media_type`) |
+| `PATCH` | `/api/v1/feeds/{id}` | Edit a feed's tags, interval or media type |
 | `DELETE` | `/api/v1/feeds/{id}` | Unsubscribe |
 | `POST` | `/api/v1/feeds/{id}/refresh` | Poll one feed now |
 | `GET` | `/api/v1/queue` | List the active queue (add `?include_consumed=true` for the history) |
@@ -115,6 +116,11 @@ Repeatable/comma-separated `type`, `status` and `tag` filters are supported. Res
 ```
 
 Pass `next_cursor` back as `?cursor=...`. Supported sort keys: `created_at`, `updated_at`, `title`, `rating`.
+
+Every item carries a `queued` boolean that says whether it currently sits in the
+active watch queue (`false` for an item that was never queued, or whose entry
+has already been consumed). The web UI shows it as a badge on the card, so an
+already-queued item is recognisable before you try to queue it again.
 
 ### Metadata fetch
 
@@ -327,14 +333,16 @@ The full guide is in `docs/notifications.md`.
 When enabled, Media Link subscribes to RSS 2.0 and Atom feeds and turns a new
 entry into an item, so a source can be followed instead of copy-pasted. Feeds
 are managed on the `/feeds` page (and through `/api/v1/feeds`): add or remove a
-subscription, edit its tags, set a per-feed poll interval, and trigger an
-immediate refresh.
+subscription, edit its tags, set a per-feed poll interval or media type, and
+trigger an immediate refresh.
 
 A new entry becomes an item with the `inbox` tag plus the feed's own tags, so it
 lands in the `/inbox` queue. The item's title, summary, thumbnail and published
 date come from the feed itself; there is no per-entry page fetch. The media type
-is inferred: `youtube_video` for a YouTube link, `podcast` for an audio
-enclosure, otherwise `article`.
+is the feed's assigned type when set; otherwise it is inferred: `youtube_video`
+for a YouTube link, `podcast` for an audio enclosure, otherwise `article`. An
+assigned type affects only entries created after it is set — existing items are
+not backfilled.
 
 Two rules keep a poll from filling the library with things you already have:
 
@@ -370,6 +378,10 @@ time. Consuming an entry only moves it to the consumed history; the item's
 status is left alone, because the queue is about playback and the status is the
 user's own bookkeeping. Set `MEDIALINK_QUEUE_MARK_DONE=true` to also mark the
 item `done` when its entry is consumed.
+
+The item list marks the items that are currently in the queue, so an
+already-queued item is recognisable on the main page. Only an active entry
+counts: once an entry has been consumed the item loses its mark again.
 
 | Variable | Default | Description |
 |---|---|---|

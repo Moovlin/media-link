@@ -40,12 +40,16 @@ func (h *Handler) CreateFeed(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fields["interval_seconds"] = err.Error()
 	}
+	mediaType, err := dto.ValidateFeedMediaType(req.MediaType)
+	if err != nil {
+		fields["media_type"] = err.Error()
+	}
 	if err := dto.Combine(fields); err != nil {
 		httpx.WriteValidationProblem(w, err.Error())
 		return
 	}
 
-	feed := &model.Feed{URL: feedURL, Tags: tags, IntervalSecs: interval}
+	feed := &model.Feed{URL: feedURL, Tags: tags, IntervalSecs: interval, MediaType: mediaType}
 	if err := h.store.CreateFeed(r.Context(), feed); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			httpx.WriteProblem(w, http.StatusConflict, "Feed already exists", "A feed with this URL is already subscribed")
@@ -86,6 +90,14 @@ func (h *Handler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 			fields["interval_seconds"] = err.Error()
 		} else {
 			feed.IntervalSecs = interval
+		}
+	}
+	if req.MediaType.Set {
+		mediaType, err := dto.ValidateFeedMediaType(req.MediaType.Value)
+		if err != nil {
+			fields["media_type"] = err.Error()
+		} else {
+			feed.MediaType = mediaType
 		}
 	}
 	if err := dto.Combine(fields); err != nil {

@@ -463,8 +463,17 @@ function lastToast(w) {
   await flush();
 
   assert.deepStrictEqual(detailEnv.calls.create, ["i-6"], "the detail button queues the current item");
-  assert.strictEqual(detailBtn.textContent, "Queued", "the detail button reflects that the item is queued");
+  // The detail page's button keeps its own caption: it reads "Add to queue"
+  // both before and after the click, and the settled state is carried by the
+  // disabled button and its aria-label rather than by a changed word. The
+  // card's button is the one that reads "Queued".
+  assert.strictEqual(detailBtn.textContent, "Add to queue", "the detail button keeps its caption");
   assert.strictEqual(detailBtn.disabled, true, "the detail button is disabled once queued");
+  assert.strictEqual(
+    detailBtn.getAttribute("aria-label"),
+    "Already in the queue",
+    "the settled detail button says the item is already queued"
+  );
   console.log("  ok - the item detail page queues the current item");
 
   console.log("done.");

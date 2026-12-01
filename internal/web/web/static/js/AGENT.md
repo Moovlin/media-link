@@ -141,9 +141,11 @@ Vanilla JavaScript for the UI (no build step).
 - `htmx.min.js` — vendored minified htmx (loaded by `layout.html`).
 
 - The **feeds** page (`/feeds`) lists subscriptions with the title (or URL), the
-  URL as a link, the tags, the last fetch time and, when the feed has a
+  URL as a link, the tags, the assigned media type (or "Auto" when the feed
+  infers per entry), the last fetch time and, when the feed has a
   `last_error`, the error under the title. Add/edit uses a modal with a URL, an
-  optional per-feed interval (`0` = use the global interval) and a plain
+  optional per-feed interval (`0` = use the global interval), a media type
+  select (`Infer from entry` keeps the per-entry inference) and a plain
   comma-separated tag field. A row can be refreshed now (toasts how many items
   were created), edited, or deleted.
   Deletion is a **two-step inline confirmation** — the first click arms the

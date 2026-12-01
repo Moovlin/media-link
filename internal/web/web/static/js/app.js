@@ -1367,7 +1367,8 @@
   // itemSignature is the set of item fields that are visible on a card. It
   // decides whether a card counts as changed, so it must cover everything
   // renderCard draws: title, url, status, rating, tags, dates, description,
-  // thumbnail and the media type (which the badge colours by).
+  // thumbnail, the media type (which the badge colours by) and the queued
+  // flag (which draws the Queued badge and the settled button).
   function itemSignature(item) {
     if (!item) return "";
     return [
@@ -1380,7 +1381,10 @@
       item.description || "",
       item.created_at || "",
       item.updated_at || "",
-      (item.tags || []).join(",")
+      (item.tags || []).join(","),
+      // Without this a card queued in another tab would keep its old badge:
+      // the diff would see no change and leave the node untouched.
+      String(!!item.queued)
     ].join("\u0001");
   }
 
@@ -1862,6 +1866,9 @@
       title,
       '<div class="meta"><div class="row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
+      // A queued item is marked before anyone clicks, so the card shows the
+      // same state the Queue button below settles into.
+      (item.queued ? '<span class="badge queued">Queued</span>' : '') +
       starsHTML(item.rating) +
       '<span class="muted">' + esc(item.created_at) + '</span>' +
       "</div></div>" +
@@ -1871,7 +1878,9 @@
       (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : ""),
       item.description ? '<div class="description">' + esc(item.description) + "</div>" : "",
       '<div class="item-actions">' +
-      '<button class="btn btn-small" type="button" data-queue-add data-id="' + esc(item.id) + '">Queue</button>' +
+      // The card and the detail page draw the same control through one
+      // helper, so a queued item arrives settled in both places.
+      queueButtonHTML(item, "btn btn-small", "Queue", "Queued") +
       '<button class="btn btn-small" data-action="edit" data-id="' + esc(item.id) +
         '" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
       '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
@@ -2057,6 +2066,8 @@
       '<aside class="item-aside">' +
       '<div class="meta-row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
+      // The detail page marks a queued item the same way a card does.
+      (item.queued ? '<span class="badge queued">Queued</span>' : '') +
       starsHTML(item.rating) +
       '<span class="muted">' + esc(item.created_at) + '</span>' +
       '</div>' +
@@ -2069,7 +2080,9 @@
       // drawn twice: once as a read-only list and once as the picker.
       detailTagEditorHTML(item) +
       '<div class="item-actions">' +
-      '<button type="button" class="btn" data-queue-add data-id="' + esc(item.id) + '">Add to queue</button>' +
+      // Its normal label stays "Add to queue"; the helper only settles it
+      // (disabled + queue-state marker) when the item is already queued.
+      queueButtonHTML(item, "btn", "Add to queue", "Add to queue") +
       '<button type="button" class="btn" data-action="edit" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
       (META_FETCH && item.url ? '<button type="button" class="btn" data-action="fetch" data-json="' + esc(JSON.stringify(item)) + '">Fetch metadata</button>' : "") +
       '<button type="button" class="btn danger" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
@@ -2960,9 +2973,12 @@
       ? tags.map(function (t) { return '<span class="chip">' + esc(t) + "</span>"; }).join("")
       : '<span class="muted">\u2014</span>';
     var count = typeof f.entry_count === "number" ? f.entry_count : 0;
+    var type = f.media_type ? String(f.media_type) : "";
     var html = '<tr data-feed-id="' + esc(f.id) + '">' +
       '<td class="feed-cell">' +
-        '<div class="feed-title"><strong>' + esc(title) + "</strong></div>";
+        '<div class="feed-title"><strong>' + esc(title) + '</strong>' +
+          '<span class="badge feed-type">' + esc(type || "Auto") + "</span>" +
+        "</div>";
     if (url) {
       html += '<div class="feed-url"><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
         esc(url) + "</a></div>";
@@ -3072,7 +3088,12 @@
     var url = val("feed-url").trim();
     var interval = parseInt(val("feed-interval"), 10);
     if (isNaN(interval) || interval < 0) interval = 0;
-    var body = { tags: feedTagsFromInput(), interval_seconds: interval };
+    var body = {
+      tags: feedTagsFromInput(),
+      interval_seconds: interval,
+      // "" is meaningful here: it asks the poller to infer each entry's type.
+      media_type: val("feed-media-type")
+    };
     var pending;
     if (id) {
       pending = API.updateFeed(id, body);
@@ -3093,6 +3114,28 @@
     }).catch(function () { toast("Network error.", "error"); });
   }
 
+  // setFeedMediaType sets the server-rendered feed select. A stored value
+  // outside the canonical list gets a temporary option, so opening a
+  // hand-written row never rewrites its type to "Auto".
+  function setFeedMediaType(value) {
+    var sel = document.getElementById("feed-media-type");
+    if (!sel) return;
+    var temp = sel.querySelector('option[data-temp="1"]');
+    if (temp) temp.parentNode.removeChild(temp);
+    var known = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === value) { known = true; break; }
+    }
+    if (value && !known) {
+      var opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = value;
+      opt.setAttribute("data-temp", "1");
+      sel.appendChild(opt);
+    }
+    sel.value = value;
+  }
+
   function openFeedModal(id) {
     var el = document.getElementById("feed-modal");
     if (!el) return;
@@ -3102,6 +3145,7 @@
     setVal("feed-url", feed ? feed.url : "");
     setVal("feed-interval", feed && feed.interval_seconds ? String(feed.interval_seconds) : "");
     setVal("feed-tags", feed && Array.isArray(feed.tags) ? feed.tags.join(", ") : "");
+    setFeedMediaType(feed && feed.media_type ? feed.media_type : "");
     if (title) title.textContent = id ? "Edit feed" : "New feed";
     el.hidden = false;
     var urlInput = document.getElementById("feed-url");
@@ -3421,15 +3465,48 @@
     else if (action === "move-down") moveQueueEntry(id, 1);
   }
 
+  // QUEUE_SETTLED_ARIA is the label a settled queue button carries. The first
+  // render and markQueueButtonQueued both use it, so a button that arrives
+  // already queued is described exactly like one that settled after a click.
+  var QUEUE_SETTLED_ARIA = "Already in the queue";
+
+  // queueButtonHTML draws the "add to queue" control shared by a card and the
+  // item detail page. A card offers "Queue" and settles to "Queued"; the detail
+  // page keeps its longer "Add to queue" wording even when disabled, because
+  // that is the caption it always carries there. The state marker and
+  // aria-label are the ones markQueueButtonQueued sets after a click, so a
+  // queued item is drawn settled from the first render instead of waiting for
+  // the user to press a button that would only answer 409.
+  function queueButtonHTML(item, className, label, settledLabel) {
+    var queued = !!(item && item.queued);
+    return '<button class="' + esc(className) + '" type="button" data-queue-add' +
+      ' data-id="' + esc(item.id) + '"' +
+      // The label the button starts from is recorded up front: the post-click
+      // settler reads it to decide which caption the settled button keeps, and
+      // a failed request restores it.
+      ' data-queue-label="' + esc(label) + '"' +
+      (queued
+        ? ' data-queue-added="1" disabled aria-label="' + esc(QUEUE_SETTLED_ARIA) + '"'
+        : '') +
+      '>' + esc(queued ? settledLabel : label) + '</button>';
+  }
+
   // markQueueButtonQueued settles an "Add to queue" button into its done
   // state. It is used for both a successful add and the server's 409 "already
   // queued" answer, because from the user's point of view the item is in the
   // queue either way.
+  //
+  // The caption follows the button's own wording: a card settles to "Queued",
+  // while the detail page keeps "Add to queue", which is the label it starts
+  // from. Without that the same button would change its caption the first time
+  // it was used, and the two ways of drawing it would not agree.
   function markQueueButtonQueued(btn) {
     btn.disabled = true;
-    btn.textContent = "Queued";
+    btn.textContent = btn.getAttribute("data-queue-label") === "Add to queue"
+      ? "Add to queue"
+      : "Queued";
     btn.setAttribute("data-queue-added", "1");
-    btn.setAttribute("aria-label", "Already in the queue");
+    btn.setAttribute("aria-label", QUEUE_SETTLED_ARIA);
   }
 
   // addItemToQueue queues one item from a card or the item detail page. The

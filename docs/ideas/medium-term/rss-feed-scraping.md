@@ -151,3 +151,19 @@ published date all come from the entry.
   relative image URL is dropped (there is no base that is guaranteed to be the
   publisher's).
 
+
+### Changed after: a feed can assign its media type
+
+The original inference decision above still holds per entry, but a feed may now
+pin one type (`youtube_video`, `article`, `podcast`, `audio`, `website`,
+`other`) for everything it creates. The link-free categories (`book`, `movie`,
+`tv_show`) are excluded: a feed entry always has a URL, so a feed could never
+produce the kind of item those types describe. An explicit `media_type` on the
+feed wins over the entry-based guess; an empty value keeps the inference exactly
+as described above. The choice is stored on the feed by migration
+`0006_feed_media_type` (`media_type TEXT NOT NULL DEFAULT ''` in both dialects),
+is editable in the Feeds modal and is accepted by `POST` and `PATCH`
+`/api/v1/feeds`. It applies only to entries created after the change: existing
+items keep the type they were created with, and there is no backfill. Only the
+feed-eligible list is accepted; the link-free types and anything else are a 400
+validation problem naming `media_type`.

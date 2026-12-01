@@ -20,6 +20,10 @@ validators, `entry_count`, cascading delete of seen entries) plus
 `idx_feed_items_url` for the global dedupe lookup. The SQL is identical to the
 SQLite copy apart from the leading comment.
 
+`0006_feed_media_type.up.sql` mirrors the SQLite version: `feeds.media_type`
+(`TEXT NOT NULL DEFAULT ''`). The default is empty because an unset type keeps
+the poller's per-entry inference.
+
 Keep version numbers and contents in sync with `../sqlite` unless a change is
 intentionally dialect-specific.
 
