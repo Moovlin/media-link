@@ -19,7 +19,7 @@ separate file with its own goal, shape, open questions and rough size.
 | Idea | File |
 |---|---|
 | In-app watch queue | [medium-term/in-app-queue.md](medium-term/in-app-queue.md) |
-| RSS feed scraping | [medium-term/rss-feed-scraping.md](medium-term/rss-feed-scraping.md) |
+| RSS feed scraping | [medium-term/rss-feed-scraping.md](medium-term/rss-feed-scraping.md) — **implemented** |
 | YouTube playlist and channel monitoring | [medium-term/youtube-monitoring.md](medium-term/youtube-monitoring.md) |
 | Notifications for automatically added items | [medium-term/notifications.md](medium-term/notifications.md) — **implemented** (webhook channel) |
 | Timestamps are not lexicographically ordered | [medium-term/timestamp-ordering.md](medium-term/timestamp-ordering.md) |
@@ -65,6 +65,15 @@ That leaves a sequence of **token sessions → auto-tag on create → random
 item**: a few hours, then 1–2 days each. The more speculative parts — a
 dedicated inbox flag, staged rather than immediate edits — can wait until
 there is real usage to inform them.
+
+**RSS feed scraping** is now implemented (see the medium-term table and its
+"What was built" section): RSS 2.0 and Atom, a global poll interval with a
+per-feed override, and a `/feeds` page. That also gives **YouTube playlist and
+channel monitoring** the machinery it was waiting on — conditional GET, entry
+dedupe and item creation from a poll — so it is the next medium-term idea that
+can build on a finished one rather than from scratch. **Private feed scraping**
+remains the separate home for per-feed authentication headers; the public-feed
+poller deliberately did not grow them.
 
 ## Conventions used in these files
 

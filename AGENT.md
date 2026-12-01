@@ -20,6 +20,13 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 - `internal/api/` — router (`server.go`) plus `handlers/` and `dto/`; mounts
   `/auth/oidc/*` when the OIDC strategy is enabled.
 - `internal/metadata/` — OpenGraph/Twitter + YouTube oEmbed fetcher with SSRF guards.
+- `internal/netguard/` — shared SSRF guard used by the metadata and feed
+  fetchers: URL validation, public-address checks, dial control and redirect
+  re-validation, with the allowed-port policy a parameter.
+- `internal/feed/` — RSS/Atom parser, conditional-GET fetcher and poll loop that
+  turns new feed entries into items.
+- `internal/notify/` — inbox-threshold watcher that posts a JSON webhook when
+  the untriaged count crosses the threshold.
 - `internal/httpx/` — shared HTTP/JSON and RFC 9457 problem helpers.
 - `internal/web/` — `html/template` UI handler and embedded assets under `web/`.
 - `migrations/` — embedded, versioned SQL for both dialects.

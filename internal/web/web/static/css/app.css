@@ -1733,21 +1733,25 @@ select[multiple] {
   flex-shrink: 0;
 }
 
-/* ----------------------- tags table ---------------------- */
-.tags-table {
+/* ----------------------- tags / feeds tables -------------- */
+.tags-table,
+.feeds-table {
   width: 100%;
   border-collapse: collapse;
 }
 
 .tags-table th,
-.tags-table td {
+.tags-table td,
+.feeds-table th,
+.feeds-table td {
   text-align: left;
   padding: 0.7rem 0.85rem;
   border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
 }
 
-.tags-table th {
+.tags-table th,
+.feeds-table th {
   color: var(--muted);
   font-size: 0.78rem;
   text-transform: uppercase;
@@ -1755,22 +1759,52 @@ select[multiple] {
   font-weight: 600;
 }
 
-.tags-table .count {
+.tags-table .count,
+.feeds-table .count {
   text-align: right;
   color: var(--muted);
 }
 
-.tags-table .actions {
+.tags-table .actions,
+.feeds-table .actions {
   text-align: right;
 }
 
-.tags-table .actions button {
+.tags-table .actions button,
+.feeds-table .actions button {
   padding: 0.25rem 0.55rem;
   font-size: 0.82rem;
 }
 
-.tags-table tbody tr:hover td {
+.tags-table tbody tr:hover td,
+.feeds-table tbody tr:hover td {
   background: var(--bg);
+}
+
+/* The feed cell stacks title, URL, entry count and the last error, so the
+   table keeps the same four columns as the tags table. */
+.feeds-table .feed-title {
+  margin-bottom: 0.15rem;
+}
+
+.feeds-table .feed-url {
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.feeds-table .feed-meta {
+  font-size: 0.78rem;
+  margin-top: 0.2rem;
+}
+
+.feeds-table .feed-error {
+  font-size: 0.78rem;
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}
+
+.feeds-table .feed-tags .chip {
+  margin: 0 0.25rem 0.25rem 0;
 }
 
 /* ----------------------- stats --------------------------- */
@@ -2058,20 +2092,25 @@ select[multiple] {
     align-self: flex-start;
   }
 
-  /* tags table fits narrow screens */
+  /* tags and feeds tables fit narrow screens */
   .tags-table th,
-  .tags-table td {
+  .tags-table td,
+  .feeds-table th,
+  .feeds-table td {
     padding: 0.55rem 0.5rem;
   }
 
-  .tags-table td:first-child {
+  .tags-table td:first-child,
+  .feeds-table td:first-child {
     width: 100%;
     word-break: break-word;
     overflow-wrap: anywhere;
   }
 
   .tags-table .count,
-  .tags-table .actions {
+  .tags-table .actions,
+  .feeds-table .count,
+  .feeds-table .actions {
     width: 1%;
     white-space: nowrap;
   }

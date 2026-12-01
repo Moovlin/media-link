@@ -1,0 +1,41 @@
+{{define "feeds"}}
+{{template "shellHead" .}}
+
+<section class="toolbar">
+  <div class="actions">
+    <button id="new-feed" class="btn primary">+ New feed</button>
+  </div>
+</section>
+
+<section class="list-section">
+  <table class="feeds-table" data-feeds-view>
+    <thead>
+      <tr><th>Feed</th><th>Tags</th><th>Last fetch</th><th class="actions"></th></tr>
+    </thead>
+    <tbody id="feeds-body">
+      <tr><td colspan="4" class="loading"><em>Loading feeds…</em></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- Add/edit feed modal -->
+<div id="feed-modal" class="modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="feed-modal-title">
+    <div class="modal-header">
+      <h2 id="feed-modal-title">New feed</h2>
+      <button type="button" class="icon-btn" data-close="feed-modal" aria-label="Close" aria-hidden="true">×</button>
+    </div>
+    <form id="feed-form" class="modal-body" novalidate>
+      <input id="feed-url" type="url" placeholder="https://example.com/feed.xml" required>
+      <input id="feed-interval" type="number" min="0" step="60" placeholder="Poll interval in seconds (0 = default)">
+      <input id="feed-tags" type="text" placeholder="Tags, comma separated">
+      <input id="feed-id" type="hidden">
+    </form>
+    <div class="modal-actions">
+      <button type="submit" class="btn primary" form="feed-form">Save</button>
+      <button type="button" class="btn" data-close="feed-modal">Cancel</button>
+    </div>
+  </div>
+</div>
+{{template "shellFoot" .}}
+{{end}}

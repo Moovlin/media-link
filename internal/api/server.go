@@ -24,6 +24,13 @@ var Version = "dev"
 // Server owns the top-level HTTP handler.
 type Server struct {
 	Handler http.Handler
+	handler *handlers.Handler
+}
+
+// SetFeedRefresher attaches the feed refresher used by the refresh endpoint.
+// It is set after the server is built because the poller is started later.
+func (s *Server) SetFeedRefresher(r handlers.Refresher) {
+	s.handler.SetRefresher(r)
 }
 
 // New builds the HTTP handler tree.
@@ -72,6 +79,11 @@ func New(
 	protected.HandleFunc("PATCH /api/v1/tags/{id}", h.RenameTag)
 	protected.HandleFunc("DELETE /api/v1/tags/{id}", h.DeleteTag)
 	protected.HandleFunc("POST /api/v1/metadata/fetch", h.FetchMetadata)
+	protected.HandleFunc("GET /api/v1/feeds", h.ListFeeds)
+	protected.HandleFunc("POST /api/v1/feeds", h.CreateFeed)
+	protected.HandleFunc("PATCH /api/v1/feeds/{id}", h.UpdateFeed)
+	protected.HandleFunc("DELETE /api/v1/feeds/{id}", h.DeleteFeed)
+	protected.HandleFunc("POST /api/v1/feeds/{id}/refresh", h.RefreshFeed)
 	protected.HandleFunc("GET /api/v1/me", h.Me)
 	// Polled by every open tab so a write in one of them refreshes the others.
 	// It is a GET, so the CSRF guard on this mux does not apply to it.
@@ -120,7 +132,7 @@ func New(
 	if cfg.UIBasePath != "" {
 		handler = wrapBasePrefix(cfg.UIBasePath, handler)
 	}
-	return &Server{Handler: handler}, nil
+	return &Server{Handler: handler, handler: h}, nil
 }
 
 // subFS returns a sub-filesystem rooted at root.

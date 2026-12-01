@@ -57,6 +57,9 @@ func TestRenderPages(t *testing.T) {
 		// The inbox queue is populated client-side from the API, so the server
 		// only renders the container and its loading state.
 		{"/inbox", []string{"Loading inbox…", "inbox-queue", "inbox-review"}, nil},
+		// The feeds page is populated client-side from the API, so the server
+		// only renders the table and its loading state.
+		{"/feeds", []string{"Loading feeds…", "New feed"}, nil},
 		{"/session", []string{"Sign in", "medialink token create"}, nil},
 	}
 	// Render without a principal so the auth-dependent "Sign in" link is

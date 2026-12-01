@@ -24,6 +24,15 @@ Highlights:
   DESC indexes.
 - Tokens: store by hash with prefix, subject and JSON scopes; lookup by hash,
   list, revoke, touch `last_used_at`.
+- Feeds: `CreateFeed`/`GetFeed`/`GetFeedByURL`/`ListFeeds`/`UpdateFeed`/
+  `DeleteFeed` keep the subscription, with `tags` JSON-encoded like item
+  metadata. `CreateFeed` maps a unique `url` collision (the two dialects word it
+  differently) to `store.ErrDuplicate`. `RecordFeedFetch` writes the conditional
+  GET validators, the fetch time and the last error in one statement.
+  `SeenFeedEntries` reports which GUIDs the feed has already seen;
+  `MarkFeedEntrySeen` is idempotent and bumps `feeds.entry_count` only when the
+  row is new (done in a transaction, because `ON CONFLICT DO UPDATE` cannot
+  report insert-vs-update). `ItemExistsByURL` is the global dedupe lookup.
 - `Stats` computes totals, group-by counts (top 10 tags) and 7/30-day additions.
 - `time.go` in the parent package supplies RFC3339Nano UTC timestamps.
 

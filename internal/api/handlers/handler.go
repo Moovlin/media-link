@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -18,14 +19,22 @@ import (
 
 const maxRequestBody = 1 << 20
 
+// Refresher triggers an immediate poll of one feed. The feed package
+// implements it; the API only knows the method, so the poller can be
+// wired up after the server is built.
+type Refresher interface {
+	RefreshFeed(ctx context.Context, feedID string) (int, error)
+}
+
 // Handler groups the API dependencies used by all endpoints.
 type Handler struct {
-	store   store.Store
-	fetcher metadata.Fetcher
-	cfg     *config.Config
-	logger  *slog.Logger
-	limiter *rateLimiter
-	oidc    *oidc.Client
+	store     store.Store
+	fetcher   metadata.Fetcher
+	cfg       *config.Config
+	logger    *slog.Logger
+	limiter   *rateLimiter
+	oidc      *oidc.Client
+	refresher Refresher
 }
 
 // New creates a Handler.
@@ -38,6 +47,12 @@ func New(st store.Store, fetcher metadata.Fetcher, cfg *config.Config, logger *s
 		limiter: newRateLimiter(cfg.MetadataRateLimitPerMinute),
 		oidc:    oidcClient,
 	}
+}
+
+// SetRefresher attaches the feed poller used by the refresh endpoint. The
+// poller is started after the server is built, so it is wired up separately.
+func (h *Handler) SetRefresher(r Refresher) {
+	h.refresher = r
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

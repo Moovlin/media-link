@@ -578,6 +578,40 @@ func (s *SQLStore) ListTags(ctx context.Context) ([]model.TagWithCount, error) {
 	return out, rows.Err()
 }
 
+// CountItemsByTag returns how many items carry the named tag.
+//
+// The tag filter is the same one ListItems applies, so the two agree on what
+// "carries the tag" means. An unknown tag counts zero: the join simply
+// matches no rows, which is the right answer for a tag nobody has used yet.
+func (s *SQLStore) CountItemsByTag(ctx context.Context, tag string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, s.dialect.Query(`
+		SELECT COUNT(*) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+		WHERE t.name = ?`), normalizeTag(tag)).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count items by tag: %w", err)
+	}
+	return count, nil
+}
+
+// NewestItemByTag returns the creation time of the most recently created item
+// carrying the named tag, or an empty string when no item carries it.
+func (s *SQLStore) NewestItemByTag(ctx context.Context, tag string) (string, error) {
+	var newest sql.NullString
+	err := s.db.QueryRowContext(ctx, s.dialect.Query(`
+		SELECT MAX(i.created_at) FROM media_items i
+		JOIN media_tags mt ON mt.media_item_id = i.id
+		JOIN tags t ON t.id = mt.tag_id
+		WHERE t.name = ?`), normalizeTag(tag)).Scan(&newest)
+	if err != nil {
+		return "", fmt.Errorf("newest item by tag: %w", err)
+	}
+	if !newest.Valid {
+		return "", nil
+	}
+	return newest.String, nil
+}
+
 func scanTag(row scanner) (*model.Tag, error) {
 	var tag model.Tag
 	err := row.Scan(&tag.ID, &tag.Name, &tag.CreatedAt)
@@ -1301,4 +1335,305 @@ func selectTokens(tokens map[string]bool, n int) []string {
 		selected = selected[:n]
 	}
 	return selected
+}
+
+// feedColumns lists the feeds columns selected for every feed query, in the
+// order scanFeed expects them.
+const feedColumns = `id, url, title, tags, interval_seconds, etag, last_modified,
+	last_fetched_at, last_error, entry_count, created_at, updated_at`
+
+// decodeFeedTags reads the JSON array stored in feeds.tags. A feed always
+// carries a usable list, even when the column is empty or corrupt, so callers
+// never have to nil-check it.
+func decodeFeedTags(raw string) []string {
+	out := []string{}
+	if raw == "" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return []string{}
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
+func encodeFeedTags(tags []string) string {
+	if len(tags) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(tags)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// isUniqueViolation reports whether err is a unique-constraint failure.
+//
+// SQLite ("UNIQUE constraint failed") and Postgres ("duplicate key value
+// violates unique constraint") phrase it differently and expose no common
+// driver-independent type, so the message is the only portable signal.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
+}
+
+func scanFeed(row scanner) (*model.Feed, error) {
+	var feed model.Feed
+	var tags string
+	var fetched sql.NullString
+
+	err := row.Scan(
+		&feed.ID, &feed.URL, &feed.Title, &tags, &feed.IntervalSecs,
+		&feed.ETag, &feed.LastModified, &fetched, &feed.LastError,
+		&feed.EntryCount, &feed.CreatedAt, &feed.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	feed.Tags = decodeFeedTags(tags)
+	if fetched.Valid {
+		v := fetched.String
+		feed.LastFetchedAt = &v
+	}
+	return &feed, nil
+}
+
+// CreateFeed inserts a new subscription. A URL that is already subscribed is
+// reported as store.ErrDuplicate so the API can answer 409 instead of leaking
+// the constraint failure.
+func (s *SQLStore) CreateFeed(ctx context.Context, feed *model.Feed) error {
+	now := nowString()
+	if feed.ID == "" {
+		feed.ID = uuid.NewString()
+	}
+	if feed.CreatedAt == "" {
+		feed.CreatedAt = now
+	}
+	if feed.UpdatedAt == "" {
+		feed.UpdatedAt = feed.CreatedAt
+	}
+	if feed.Tags == nil {
+		feed.Tags = []string{}
+	}
+
+	_, err := s.db.ExecContext(ctx, s.dialect.Query(`
+		INSERT INTO feeds
+		(id, url, title, tags, interval_seconds, etag, last_modified,
+		 last_fetched_at, last_error, entry_count, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		feed.ID, feed.URL, feed.Title, encodeFeedTags(feed.Tags), feed.IntervalSecs,
+		feed.ETag, feed.LastModified, feed.LastFetchedAt, feed.LastError,
+		feed.EntryCount, feed.CreatedAt, feed.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("feed %q: %w", feed.URL, store.ErrDuplicate)
+		}
+		return fmt.Errorf("insert feed: %w", err)
+	}
+	return nil
+}
+
+// GetFeed returns one subscription by ID.
+func (s *SQLStore) GetFeed(ctx context.Context, id string) (*model.Feed, error) {
+	row := s.db.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT "+feedColumns+" FROM feeds WHERE id = ?"), id)
+	return scanFeed(row)
+}
+
+// GetFeedByURL returns the subscription for a URL, if any.
+func (s *SQLStore) GetFeedByURL(ctx context.Context, rawURL string) (*model.Feed, error) {
+	row := s.db.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT "+feedColumns+" FROM feeds WHERE url = ?"), rawURL)
+	return scanFeed(row)
+}
+
+// ListFeeds returns every subscription in title order, which is the order the
+// feeds page renders them in.
+func (s *SQLStore) ListFeeds(ctx context.Context) ([]model.Feed, error) {
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(
+		"SELECT "+feedColumns+" FROM feeds ORDER BY title, url"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []model.Feed{}
+	for rows.Next() {
+		feed, err := scanFeed(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *feed)
+	}
+	return out, rows.Err()
+}
+
+// UpdateFeed replaces the fields the user can edit: the tag set, the title the
+// feed advertises and the poll interval override. updated_at is stamped here
+// because the handlers load the existing row and pass it straight back; keeping
+// the old value would make the feed look untouched.
+func (s *SQLStore) UpdateFeed(ctx context.Context, feed *model.Feed) error {
+	if feed.Tags == nil {
+		feed.Tags = []string{}
+	}
+	feed.UpdatedAt = nowString()
+
+	result, err := s.db.ExecContext(ctx, s.dialect.Query(`
+		UPDATE feeds SET tags = ?, title = ?, interval_seconds = ?, updated_at = ?
+		WHERE id = ?`),
+		encodeFeedTags(feed.Tags), feed.Title, feed.IntervalSecs, feed.UpdatedAt, feed.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update feed: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// DeleteFeed removes a subscription. Its seen-entry log goes with it through
+// the ON DELETE CASCADE foreign key.
+func (s *SQLStore) DeleteFeed(ctx context.Context, id string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, s.dialect.Query("DELETE FROM feeds WHERE id = ?"), id)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+// RecordFeedFetch stores the outcome of one poll. The validators are kept for
+// the next conditional GET, and an empty errMessage clears a previous failure,
+// since a successful fetch means there is nothing left to report.
+func (s *SQLStore) RecordFeedFetch(ctx context.Context, id, etag, lastModified string, fetchedAt string, errMessage string) error {
+	result, err := s.db.ExecContext(ctx, s.dialect.Query(`
+		UPDATE feeds SET etag = ?, last_modified = ?, last_fetched_at = ?,
+			last_error = ?, updated_at = ?
+		WHERE id = ?`),
+		etag, lastModified, fetchedAt, errMessage, nowString(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("record feed fetch: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// SeenFeedEntries reports which of the given GUIDs this feed has already
+// recorded. The lookup is one query over the feed's own primary-key prefix, so
+// a poll asks about a whole batch at once instead of one round trip per entry.
+func (s *SQLStore) SeenFeedEntries(ctx context.Context, feedID string, guids map[string]string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(guids))
+	if len(guids) == 0 {
+		return seen, nil
+	}
+
+	names := make([]string, 0, len(guids))
+	for guid := range guids {
+		names = append(names, guid)
+	}
+	placeholders, guidArgs := inClause(names)
+	args := append([]any{feedID}, guidArgs...)
+
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(
+		"SELECT guid FROM feed_items WHERE feed_id = ? AND guid IN ("+placeholders+")"), args...)
+	if err != nil {
+		return nil, fmt.Errorf("seen feed entries: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var guid string
+		if err := rows.Scan(&guid); err != nil {
+			return nil, err
+		}
+		if _, ok := guids[guid]; ok {
+			seen[guid] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return seen, nil
+}
+
+// MarkFeedEntrySeen records an entry as seen. It is idempotent: the same GUID
+// of the same feed updates the row in place rather than failing, and the feed's
+// entry_count only moves when a row is genuinely new.
+//
+// The read-then-write runs in one transaction because ON CONFLICT DO UPDATE
+// cannot report which branch ran, and the counter must not double-count a retry.
+func (s *SQLStore) MarkFeedEntrySeen(ctx context.Context, feedID, guid, itemID, entryURL string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := nowString()
+
+	var existing string
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT guid FROM feed_items WHERE feed_id = ? AND guid = ?"), feedID, guid).Scan(&existing)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(`
+			INSERT INTO feed_items (feed_id, guid, item_id, url, fetched_at)
+			VALUES (?, ?, ?, ?, ?)`), feedID, guid, itemID, entryURL, now); err != nil {
+			return fmt.Errorf("insert feed item: %w", err)
+		}
+		// The counter is a plain aggregate over this table, bumped in the same
+		// transaction so it cannot drift from the rows it counts.
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(
+			"UPDATE feeds SET entry_count = entry_count + 1 WHERE id = ?"), feedID); err != nil {
+			return fmt.Errorf("bump feed entry count: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("look up feed item: %w", err)
+	default:
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(`
+			UPDATE feed_items SET item_id = ?, url = ?, fetched_at = ?
+			WHERE feed_id = ? AND guid = ?`), itemID, entryURL, now, feedID, guid); err != nil {
+			return fmt.Errorf("update feed item: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// ItemExistsByURL reports whether the library already holds an item with this
+// URL. It is the global dedupe check: the same article can appear in several
+// feeds and must only be saved once.
+func (s *SQLStore) ItemExistsByURL(ctx context.Context, itemURL string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT 1 FROM media_items WHERE url = ? LIMIT 1"), itemURL).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("item exists by url: %w", err)
+	}
+	return true, nil
 }

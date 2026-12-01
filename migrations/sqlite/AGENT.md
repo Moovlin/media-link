@@ -19,6 +19,12 @@ backfilled from `created_at`) plus `idx_tags_updated_at` on `tags(updated_at DES
 The column is what lets a tag *rename* move the cross-tab change token; the index keeps
 `MAX(updated_at)` an index seek.
 
+`0004_feeds.up.sql` adds `feeds` (unique `url`, JSON `tags`, per-feed
+`interval_seconds`, the conditional-GET validators, nullable `last_fetched_at`,
+`last_error`, `entry_count` and timestamps) and `feed_items` (`feed_id` + `guid`
+primary key, the item it became, the entry `url`, fetched time, cascading on
+feed delete) with `idx_feed_items_url` for the global dedupe lookup.
+
 Timestamps are RFC3339Nano UTC TEXT. Add new versions here in lockstep with the
 Postgres migration directory.
 

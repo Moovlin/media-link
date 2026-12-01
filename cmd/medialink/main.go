@@ -19,8 +19,10 @@ import (
 	"github.com/media-link/media-link/internal/api"
 	"github.com/media-link/media-link/internal/auth"
 	"github.com/media-link/media-link/internal/config"
+	"github.com/media-link/media-link/internal/feed"
 	"github.com/media-link/media-link/internal/metadata"
 	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/notify"
 	"github.com/media-link/media-link/internal/oidc"
 	"github.com/media-link/media-link/internal/store/opener"
 )
@@ -115,6 +117,38 @@ func serve(cfg *config.Config, logger *slog.Logger) error {
 		return err
 	}
 	handler := apiServer.Handler
+
+	// The notifier polls the inbox count in the background. It is stopped
+	// before the store is closed, so it never queries a closed database.
+	if cfg.HasNotifications() {
+		notifyCtx, cancelNotify := context.WithCancel(context.Background())
+		notifier := notify.New(st, cfg, logger)
+		notifier.Start(notifyCtx)
+		defer func() {
+			cancelNotify()
+			logger.Info("notifications stopped")
+		}()
+		logger.Info("notifications enabled",
+			"threshold", cfg.NotifyThreshold,
+			"tag", cfg.NotifyInboxTag,
+			"check_interval", cfg.NotifyCheckEvery.String())
+	}
+
+	// The feed poller fetches the subscribed feeds in the background. It is
+	// stopped before the store is closed, so it never queries a closed database.
+	if cfg.HasFeeds() {
+		feedCtx, cancelFeed := context.WithCancel(context.Background())
+		poller := feed.New(st, feed.NewFetcher(cfg, logger), cfg, logger)
+		poller.Start(feedCtx)
+		defer func() {
+			cancelFeed()
+			logger.Info("feeds stopped")
+		}()
+		logger.Info("feeds enabled", "interval", cfg.FeedInterval.String())
+		// The API is built before the poller exists, so the refresh endpoint
+		// is told about it afterwards.
+		apiServer.SetFeedRefresher(poller)
+	}
 
 	server := &http.Server{
 		Addr:              cfg.ListenAddr(),

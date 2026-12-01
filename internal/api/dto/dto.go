@@ -88,6 +88,19 @@ type FetchMetadataRequest struct {
 	Overwrite bool   `json:"overwrite"`
 }
 
+// CreateFeedRequest is the body of POST /feeds.
+type CreateFeedRequest struct {
+	URL          string   `json:"url"`
+	Tags         []string `json:"tags"`
+	IntervalSecs int      `json:"interval_seconds"`
+}
+
+// UpdateFeedRequest is the body of PATCH /feeds/{id}.
+type UpdateFeedRequest struct {
+	Tags         Optional[[]string] `json:"tags"`
+	IntervalSecs Optional[int]      `json:"interval_seconds"`
+}
+
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // ValidateURL requires an absolute http(s) URL.
@@ -101,6 +114,36 @@ func ValidateURL(raw string) (string, error) {
 		return "", errors.New("must be an absolute http or https URL")
 	}
 	return parsed.String(), nil
+}
+
+// ValidateFeedURL requires an absolute http(s) URL for a feed subscription. It
+// reuses ValidateURL so a feed URL is subject to exactly the same rule as an
+// item URL; the wrapper only makes the message read as a feed URL error.
+func ValidateFeedURL(raw string) (string, error) {
+	parsed, err := ValidateURL(raw)
+	if err != nil {
+		return "", fmt.Errorf("feed url %w", err)
+	}
+	return parsed, nil
+}
+
+// Feed interval bounds. Zero means "use the global interval"; a per-feed
+// override below a minute would hammer the source, and one above 30 days would
+// effectively stop the feed from ever updating.
+const (
+	minFeedInterval = 60
+	maxFeedInterval = 30 * 24 * 60 * 60
+)
+
+// ValidateFeedInterval checks a per-feed poll interval in seconds.
+func ValidateFeedInterval(secs int) (int, error) {
+	if secs == 0 {
+		return 0, nil
+	}
+	if secs < minFeedInterval || secs > maxFeedInterval {
+		return 0, fmt.Errorf("must be 0 for the default or between %d and %d seconds", minFeedInterval, maxFeedInterval)
+	}
+	return secs, nil
 }
 
 // ValidateMediaType normalizes and checks a media type slug.

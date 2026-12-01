@@ -11,6 +11,8 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
+- Optional webhook notification (e.g. a Home Assistant automation) when the inbox reaches a configurable number of untriaged items
+- Optional RSS/Atom feed subscriptions (`/feeds`): new entries appear as items tagged `inbox` plus the feed's own tags, with conditional GET and global URL dedupe
 - Cross-tab sync: open tabs poll a change token and refresh themselves when another tab writes, animating the difference instead of redrawing the whole list
 - API tokens with hashed storage and a CLI for create/list/revoke
 - API tokens, native OIDC/passkey sign-in (Pocket ID) and trusted reverse-proxy header auth; Cloudflare Tunnel ready
@@ -58,6 +60,11 @@ All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid
 | `PATCH` | `/api/v1/tags/{id}` | Rename a tag |
 | `DELETE` | `/api/v1/tags/{id}` | Delete a tag |
 | `POST` | `/api/v1/metadata/fetch` | Fetch metadata for a URL |
+| `GET` | `/api/v1/feeds` | List feed subscriptions |
+| `POST` | `/api/v1/feeds` | Subscribe to a feed |
+| `PATCH` | `/api/v1/feeds/{id}` | Edit a feed's tags or interval |
+| `DELETE` | `/api/v1/feeds/{id}` | Unsubscribe |
+| `POST` | `/api/v1/feeds/{id}/refresh` | Poll one feed now |
 | `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`) |
 | `GET` | `/api/v1/me` | Current principal (token, OIDC session or trusted proxy) |
 | `GET` | `/api/v1/changes` | Change token for cross-tab sync (see below) |
@@ -253,6 +260,98 @@ supplements SameSite cookies as CSRF protection. Sign-out deletes the local
 session and redirects to the provider's end-session endpoint. For the complete
 setup — tunnel routes, Pocket ID client registration, local development and
 recovery — see `docs/auth.md`.
+
+### Notifications
+
+When enabled, a background check counts the items tagged `inbox` (the untriaged
+queue behind `/inbox`) every `CHECK_INTERVAL` and POSTs a JSON webhook once the
+count reaches `THRESHOLD`. It fires on the refill: it stays quiet while the
+count remains high, and fires again once the inbox has been refilled — either
+by draining it below the threshold or by adding untriaged items after the last
+notification. `COOLDOWN` is a second guard that prevents a repeat even if the
+inbox is refilled again quickly.
+
+| Variable | Default | Description |
+|---|---|---|
+| `NOTIFY_ENABLED` | `false` | Master switch; requires `NOTIFY_WEBHOOK_URL` |
+| `NOTIFY_THRESHOLD` | `20` | Untriaged items needed to fire |
+| `NOTIFY_WEBHOOK_URL` | — | Required when enabled; treated as trusted config (no SSRF filtering) |
+| `NOTIFY_COOLDOWN` | `1h` | Minimum time between notifications |
+| `NOTIFY_CHECK_INTERVAL` | `5m` | How often the inbox count is checked |
+| `NOTIFY_TIMEOUT` | `10s` | Per-request timeout for the webhook POST |
+| `NOTIFY_TAG` | `inbox` | Tag marking the untriaged items |
+
+The request is `POST` with `Content-Type: application/json` and a body of
+`{"count": 12}` — the count only, no other fields. The tag name is configurable
+with `MEDIALINK_NOTIFY_TAG` (default `inbox`). A failed delivery is retried on
+the next check, and the cooldown delays a notification rather than discarding
+it: a crossing inside the cooldown window is delivered once the window passes.
+
+#### Home Assistant
+
+Create an automation with a **Webhook** trigger and use its webhook ID in the
+URL, e.g. `http://homeassistant.local:8123/api/webhook/medialink-inbox`
+(`http://homeassistant:8123/api/webhook/<id>` from inside the Media Link
+container). The trigger accepts only `POST` and `PUT`, and the webhook ID is the
+only credential — treat it as a secret. The posted body is available to
+templates as `trigger.json`:
+
+```yaml
+automation:
+  - alias: Media Link inbox threshold
+    triggers:
+      - trigger: webhook
+        webhook_id: medialink-inbox
+        allowed_methods:
+          - POST
+    actions:
+      - action: notify.notify
+        data:
+          message: "Media Link inbox has {{ trigger.json.count }} untriaged items"
+```
+
+The full guide is in `docs/notifications.md`.
+
+### Feeds
+
+When enabled, Media Link subscribes to RSS 2.0 and Atom feeds and turns a new
+entry into an item, so a source can be followed instead of copy-pasted. Feeds
+are managed on the `/feeds` page (and through `/api/v1/feeds`): add or remove a
+subscription, edit its tags, set a per-feed poll interval, and trigger an
+immediate refresh.
+
+A new entry becomes an item with the `inbox` tag plus the feed's own tags, so it
+lands in the `/inbox` queue. The item's title, summary, thumbnail and published
+date come from the feed itself; there is no per-entry page fetch. The media type
+is inferred: `youtube_video` for a YouTube link, `podcast` for an audio
+enclosure, otherwise `article`.
+
+Two rules keep a poll from filling the library with things you already have:
+
+- **New entries only.** On the first successful fetch, every entry the feed
+  already offers is recorded as seen and nothing is created. A subscription
+  starts from the moment you subscribe, not from the feed's archive.
+- **Global URL dedupe.** An entry whose URL is already in the library is
+  skipped, even when it came from a different feed, and recorded as seen so the
+  check does not run again.
+
+Fetches use a conditional GET (`If-None-Match` / `If-Modified-Since`), so an
+unchanged feed costs a `304` and no body. A failed fetch is retried on the next
+tick and its message is shown on the feed's row as its last error. Feeds are
+disabled by default; set `MEDIALINK_FEED_ENABLED=true` to start the poller.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FEED_ENABLED` | `false` | Master switch; enables the background poller |
+| `FEED_INTERVAL` | `30m` | Global poll interval; a feed's `interval_seconds` overrides it |
+| `FEED_FETCH_TIMEOUT` | `15s` | Per-fetch timeout |
+| `FEED_MAX_BODY_BYTES` | `4194304` | Max feed document size (4 MiB) |
+| `FEED_MAX_ENTRIES` | `50` | Most entries processed from one feed document (newest first) |
+| `FEED_INBOX_TAG` | `inbox` | Tag applied to every new feed item |
+
+Feed URLs pass the same public-address SSRF guards as the metadata fetcher —
+private IPs and DNS rebinding are rejected — but any port is allowed, because
+feeds are often served from a high port. The full guide is in `docs/feeds.md`.
 
 ### SQLite
 
@@ -512,12 +611,15 @@ cmd/medialink/            CLI entrypoint
 internal/api/             Router, handlers, request DTOs
 internal/auth/            Principal, tokens, middleware
 internal/config/          Env parsing and DSN assembly
+internal/feed/            RSS/Atom parser, conditional-GET fetcher and poll loop
 internal/metadata/        Fetcher, OpenGraph parser, YouTube oEmbed, SSRF checks
+internal/netguard/        Shared SSRF guard used by the metadata and feed fetchers
 internal/model/           Domain types
 internal/oidc/            OIDC client: discovery, PKCE, ID token verification
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
 docs/auth.md              Full passkey/OIDC deployment and verification guide
+docs/feeds.md             Feed subscriptions: pipeline, config and API
 docs/ideas/               Feature ideas, one file per idea, by time window
 ```
 

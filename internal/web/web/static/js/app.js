@@ -70,6 +70,10 @@
   var statusCounts = null;
   var deletingId = null;
   var tagsList = [];
+  // The feed list last rendered by renderFeeds. The edit modal reads a feed's
+  // current values from here, the way the tag dialog reads tagsList, so no
+  // second request is needed to open it.
+  var feedsList = [];
   // Items currently rendered (list cards or detail view), keyed by id. Used
   // by the delete dialog to name the item being removed.
   var itemsById = {};
@@ -98,6 +102,12 @@
   var thumbQueue = [];
   var thumbActive = 0;
   var principal = null;
+  // True from the moment a 401 has started a redirect to the sign-in page.
+  // Several requests can be in flight and all answer 401 at the same instant;
+  // without this only the first may navigate, or the browser would fire several
+  // competing page loads. It is never reset, because the redirect is a page
+  // load and the next page starts with a fresh module.
+  var redirectingToSignIn = false;
   var createMetaTimer = null;
   var createMetaSeq = 0;
   var createMetaUrl = "";
@@ -694,6 +704,20 @@
       if (action === "rename") { openTagModal(id); }
       else if (action === "delete") { deleteTagRow(id); }
     });
+    document.getElementById("new-feed") && document
+      .getElementById("new-feed").addEventListener("click", function () { openFeedModal(""); });
+    document.getElementById("feed-form") && document
+      .getElementById("feed-form").addEventListener("submit", function (e) { e.preventDefault(); saveFeed(); });
+    document.getElementById("feeds-body") && document
+      .getElementById("feeds-body").addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest("[data-action]") : null;
+      if (!btn) return;
+      var action = btn.getAttribute("data-action");
+      var id = btn.getAttribute("data-id");
+      if (action === "refresh") { refreshFeedRow(id); }
+      else if (action === "edit") { openFeedModal(id); }
+      else if (action === "delete") { handleFeedDelete(btn, id); }
+    });
     document.getElementById("stats-view") && document
       .getElementById("stats-view").addEventListener("click", function (e) {
       var btn = e.target.closest ? e.target.closest("[data-action]") : null;
@@ -834,6 +858,10 @@
       }
     });
     window.addEventListener("popstate", route);
+    // A 401 from any API call means the session is gone. api.js only announces
+    // it; this is where the UI reacts, on window because that is where the
+    // event is dispatched.
+    window.addEventListener("medialink:unauthorized", handleUnauthorized);
 
     // type-bar click-to-filter (delegated; works even without the wrapper id)
     document.addEventListener("click", function (e) {
@@ -932,6 +960,7 @@
     if (path === "/tags") { renderTags(); return; }
     if (path === "/stats") { renderStats(); return; }
     if (path === "/inbox") { renderInbox(); return; }
+    if (path === "/feeds") { renderFeeds(); return; }
     var m = /^\/item\/([^/?#]+)$/.exec(path);
     if (m) { renderItem(m[1]); return; }
     renderList();
@@ -972,10 +1001,37 @@
     return signInURL() + "?redirect=" + encodeURIComponent(back);
   }
 
+  // goToSignIn sends the browser to the sign-in page with this page as the
+  // return URL, as a full document request so the server-side guard runs
+  // again (an OIDC cookie that is still valid comes straight back). It reports
+  // whether it navigated at all: on /session there is nowhere to go, and
+  // callers use that to tell "redirect under way" from "already there".
   function goToSignIn() {
     var url = signInPageURL();
-    if (!url) return;
+    if (!url) return false;
     try { location.replace(url); } catch (e) { /* jsdom without navigation */ }
+    return true;
+  }
+
+  // handleUnauthorized drops a session the server has already rejected and
+  // sends the user to the sign-in page. A 401 from any API call means the same
+  // thing — a revoked token or an expired OIDC cookie — so the stale token is
+  // removed too, rather than leaving the user to re-enter a credential the
+  // server has just refused. The OIDC cookie is the server's to manage and is
+  // left alone.
+  function handleUnauthorized() {
+    if (redirectingToSignIn) return;
+    principal = null;
+    localStorage.removeItem("medialink-token");
+    // No session, nothing to sync: tear the poller down instead of letting it
+    // keep hitting an endpoint that now answers 401. A poll already in flight
+    // checks pollTimer when it lands and is discarded there.
+    stopChangePolling();
+    renderPrincipal();
+    // On the sign-in page goToSignIn() is a no-op — it would only bounce back
+    // here — so the guard stays down and a later 401, after an in-page sign-in
+    // moved this document on, can still redirect.
+    if (goToSignIn()) redirectingToSignIn = true;
   }
 
   // Navigating with history (instead of a document request) after a token
@@ -2852,6 +2908,164 @@
     nameInput.focus();
   }
 
+  // ---- feeds ----
+  // feedFetchTime renders the last fetch time for humans. A missing value is
+  // "Never" (the feed has not been polled yet) and an unparseable one is shown
+  // verbatim: an old server or a hand-edited row should not turn into the
+  // meaningless "Invalid Date".
+  function feedFetchTime(value) {
+    if (value === undefined || value === null || value === "") return "Never";
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return String(value);
+    try {
+      return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    } catch (e) {
+      return d.toLocaleString();
+    }
+  }
+
+  function feedRowHTML(f) {
+    var title = f.title ? String(f.title) : String(f.url || "");
+    var url = String(f.url || "");
+    var tags = Array.isArray(f.tags) ? f.tags : [];
+    var tagsHTML = tags.length
+      ? tags.map(function (t) { return '<span class="chip">' + esc(t) + "</span>"; }).join("")
+      : '<span class="muted">\u2014</span>';
+    var count = typeof f.entry_count === "number" ? f.entry_count : 0;
+    var html = '<tr data-feed-id="' + esc(f.id) + '">' +
+      '<td class="feed-cell">' +
+        '<div class="feed-title"><strong>' + esc(title) + "</strong></div>";
+    if (url) {
+      html += '<div class="feed-url"><a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
+        esc(url) + "</a></div>";
+    }
+    html += '<div class="feed-meta muted">' + esc(count) + (count === 1 ? " entry" : " entries") + "</div>";
+    // A failed fetch is expected to happen now and then, so it is reported
+    // quietly: it is the reason the feed looks stale, not an emergency.
+    if (f.last_error) {
+      html += '<div class="feed-error muted">' + esc(f.last_error) + "</div>";
+    }
+    html += "</td>" +
+      '<td class="feed-tags">' + tagsHTML + "</td>" +
+      '<td class="feed-last-fetch">' + esc(feedFetchTime(f.last_fetched_at)) + "</td>" +
+      '<td class="actions">' +
+        '<button class="btn btn-small" type="button" data-action="refresh" data-id="' + esc(f.id) + '">Refresh</button>' +
+        '<button class="btn btn-small" type="button" data-action="edit" data-id="' + esc(f.id) + '">Edit</button>' +
+        '<button class="btn btn-small danger" type="button" data-action="delete" data-id="' + esc(f.id) + '">Delete</button>' +
+      "</td></tr>";
+    return html;
+  }
+
+  function renderFeeds() {
+    if (typeof API.listFeeds !== "function") return;
+    API.listFeeds().then(function (res) {
+      if (!res.ok) { toast("Failed to load feeds.", "error"); return; }
+      feedsList = Array.isArray(res.data) ? res.data : [];
+      var el = document.getElementById("feeds-body");
+      if (!el) return;
+      if (!feedsList.length) {
+        el.innerHTML = '<tr><td colspan="4" class="empty">No feeds yet. Add one to start following it.</td></tr>';
+        return;
+      }
+      el.innerHTML = feedsList.map(feedRowHTML).join("");
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // Deletion is a two-step inline confirmation: the shared item delete modal is
+  // bound to item ids and titles, and a feed needs neither a dialog nor new
+  // markup. The first click asks, the second one deletes.
+  function resetFeedDeleteConfirm() {
+    var btns = document.querySelectorAll('#feeds-body [data-action="delete"]');
+    Array.prototype.forEach.call(btns, function (b) {
+      if (b.getAttribute("data-confirm") !== null) {
+        b.removeAttribute("data-confirm");
+        b.textContent = "Delete";
+      }
+    });
+  }
+
+  function handleFeedDelete(btn, id) {
+    if (btn.getAttribute("data-confirm") === "1") {
+      btn.removeAttribute("data-confirm");
+      deleteFeedRow(id);
+      return;
+    }
+    resetFeedDeleteConfirm();
+    btn.setAttribute("data-confirm", "1");
+    btn.textContent = "Confirm?";
+  }
+
+  function deleteFeedRow(id) {
+    API.deleteFeed(id).then(function (res) {
+      if (!res.ok) { toast("Could not delete feed.", "error"); return; }
+      adoptMutationToken(res);
+      toast("Feed deleted.", "success");
+      renderFeeds();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  function refreshFeedRow(id) {
+    API.refreshFeed(id).then(function (res) {
+      if (!res.ok) { toast("Could not refresh feed.", "error"); return; }
+      adoptMutationToken(res);
+      var n = res.data && typeof res.data.created === "number" ? res.data.created : 0;
+      if (n > 0) {
+        toast("Refreshed \u2014 " + n + " new item" + (n === 1 ? "" : "s") + ".", "success");
+      } else {
+        toast("Refreshed \u2014 no new items.", "success");
+      }
+      renderFeeds();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // feedTagsFromInput parses the plain comma-separated tag field. Blank entries
+  // are dropped so a trailing comma does not create an empty tag.
+  function feedTagsFromInput() {
+    return val("feed-tags").split(",").map(function (t) { return t.trim(); })
+      .filter(function (t) { return t; });
+  }
+
+  function saveFeed() {
+    var id = val("feed-id");
+    var url = val("feed-url").trim();
+    var interval = parseInt(val("feed-interval"), 10);
+    if (isNaN(interval) || interval < 0) interval = 0;
+    var body = { tags: feedTagsFromInput(), interval_seconds: interval };
+    var pending;
+    if (id) {
+      pending = API.updateFeed(id, body);
+    } else {
+      if (!url) { toast("Feed URL required.", "error"); return; }
+      body.url = url;
+      pending = API.createFeed(body);
+    }
+    pending.then(function (res) {
+      if (!res.ok) {
+        toast(id ? "Could not update feed." : "Could not add feed.", "error");
+        return;
+      }
+      adoptMutationToken(res);
+      hide("feed-modal");
+      toast(id ? "Feed updated." : "Feed added.", "success");
+      renderFeeds();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  function openFeedModal(id) {
+    var el = document.getElementById("feed-modal");
+    if (!el) return;
+    var feed = id ? feedsList.filter(function (f) { return f.id === id; })[0] : null;
+    var title = document.getElementById("feed-modal-title");
+    setVal("feed-id", id || "");
+    setVal("feed-url", feed ? feed.url : "");
+    setVal("feed-interval", feed && feed.interval_seconds ? String(feed.interval_seconds) : "");
+    setVal("feed-tags", feed && Array.isArray(feed.tags) ? feed.tags.join(", ") : "");
+    if (title) title.textContent = id ? "Edit feed" : "New feed";
+    el.hidden = false;
+    var urlInput = document.getElementById("feed-url");
+    if (urlInput) urlInput.focus();
+  }
+
   // ---- stats ----
   function renderStats() {
     var el = document.getElementById("stats-view");
@@ -3864,7 +4078,6 @@
     syncFilterInputs();
     route();
     loadMediaTypes();
-    var t = typeof window.MediaLinkToken === "function" ? window.MediaLinkToken() : "";
     // Ask /me who the current principal is on every page: a token lives in
     // localStorage (invisible to the server), while an OIDC cookie or proxy
     // header may be present without a stored token. This reconciles both and
@@ -3882,10 +4095,11 @@
             startChangePolling();
             if (stripBase(location.pathname) === "/session") goFromSignIn();
           } else {
-            if (t) localStorage.removeItem("medialink-token");
-            principal = null;
-            renderPrincipal();
-            goToSignIn();
+            // A 401 has already announced itself and started the redirect
+            // before this callback ran, so handleUnauthorized is a no-op then —
+            // exactly one navigation. Other failures (403, 500) keep the old
+            // behaviour of returning to the sign-in page.
+            handleUnauthorized();
           }
         }).catch(function () { /* ignore network errors at boot */ });
       }

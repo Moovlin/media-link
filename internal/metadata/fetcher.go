@@ -17,6 +17,7 @@ import (
 
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/netguard"
 	"golang.org/x/net/html/charset"
 )
 
@@ -43,7 +44,7 @@ func New(cfg *config.Config, logger *slog.Logger) Fetcher {
 func NewHTTPFetcher(cfg *config.Config, logger *slog.Logger) *HTTPFetcher {
 	dialer := &net.Dialer{
 		Timeout:   cfg.MetadataFetchTimeout,
-		Control:   publicDialControl,
+		Control:   netguard.PublicDialControl,
 		KeepAlive: 30 * time.Second,
 	}
 	transport := &http.Transport{
@@ -69,13 +70,7 @@ func NewHTTPFetcher(cfg *config.Config, logger *slog.Logger) *HTTPFetcher {
 }
 
 func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 3 {
-		return fmt.Errorf("%w: too many redirects", ErrUpstream)
-	}
-	if _, err := validatePublicURL(req.URL.String()); err != nil {
-		return err
-	}
-	return nil
+	return netguard.CheckRedirect(3, netguard.StandardPorts)(req, via)
 }
 
 // Fetch returns metadata for rawURL.
@@ -83,7 +78,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (*model.Metadata
 	if !f.enabled {
 		return nil, ErrDisabled
 	}
-	pageURL, err := validatePublicURL(rawURL)
+	pageURL, err := netguard.ValidatePublicURL(rawURL, netguard.StandardPorts)
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,7 @@
       <div class="nav-links">
         <a href="{{ .MediaLink.UIBase }}/">Items</a>
         <a href="{{ .MediaLink.UIBase }}/inbox">Inbox</a>
+        <a href="{{ .MediaLink.UIBase }}/feeds">Feeds</a>
         <a href="{{ .MediaLink.UIBase }}/tags">Tags</a>
         <a href="{{ .MediaLink.UIBase }}/stats">Stats</a>
         {{ if and (not .Principal) .MediaLink.ShowSignIn }}<a href="{{ .MediaLink.UIBase }}/session" data-sign-in-link>Sign in with token</a>{{ end }}

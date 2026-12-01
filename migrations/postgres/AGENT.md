@@ -14,6 +14,12 @@ driver-specific JSON/time behavior.
 reads. `ALTER TABLE ... ADD COLUMN` followed by a separate `UPDATE` is valid here,
 and all of it runs inside the single transaction `store.Migrate` opens per file.
 
+`0004_feeds.up.sql` mirrors the SQLite version: the `feeds` and `feed_items`
+tables (unique `url`, JSON `tags`, per-feed interval, conditional-GET
+validators, `entry_count`, cascading delete of seen entries) plus
+`idx_feed_items_url` for the global dedupe lookup. The SQL is identical to the
+SQLite copy apart from the leading comment.
+
 Keep version numbers and contents in sync with `../sqlite` unless a change is
 intentionally dialect-specific.
 

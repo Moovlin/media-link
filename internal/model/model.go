@@ -132,6 +132,35 @@ type Metadata struct {
 	Source        string `json:"source,omitempty"`
 }
 
+// Feed is a subscribed RSS or Atom source.
+type Feed struct {
+	ID            string   `json:"id"`
+	URL           string   `json:"url"`
+	Title         string   `json:"title"`
+	Tags          []string `json:"tags"`
+	IntervalSecs  int      `json:"interval_seconds"`
+	ETag          string   `json:"etag"`
+	LastModified  string   `json:"last_modified"`
+	LastFetchedAt *string  `json:"last_fetched_at"`
+	LastError     string   `json:"last_error"`
+	EntryCount    int      `json:"entry_count"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at"`
+}
+
+// FeedItem records that a feed entry was seen, and which item it became.
+//
+// The GUID is the feed's own identifier for the entry (RSS <guid>, Atom
+// <id>). It is the dedupe key within a feed. The URL is stored too because
+// it is the dedupe key across the whole library.
+type FeedItem struct {
+	FeedID    string `json:"feed_id"`
+	GUID      string `json:"guid"`
+	ItemID    string `json:"item_id"`
+	URL       string `json:"url"`
+	FetchedAt string `json:"fetched_at"`
+}
+
 // MediaTypesWithoutURL are categories whose items don't require a link.
 var MediaTypesWithoutURL = []string{"book", "movie", "tv_show"}
 

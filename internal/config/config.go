@@ -45,6 +45,21 @@ type Config struct {
 	MetadataMaxConcurrency     int
 	MetadataRateLimitPerMinute int
 
+	NotifyEnabled    bool
+	NotifyThreshold  int
+	NotifyWebhookURL string
+	NotifyCooldown   time.Duration
+	NotifyCheckEvery time.Duration
+	NotifyTimeout    time.Duration
+	NotifyInboxTag   string
+
+	FeedEnabled      bool
+	FeedInterval     time.Duration
+	FeedFetchTimeout time.Duration
+	FeedMaxBodyBytes int64
+	FeedMaxEntries   int
+	FeedInboxTag     string
+
 	AuthStrategies    []string
 	TrustedProxies    []*net.IPNet
 	ProxyHeaders      []string
@@ -92,6 +107,11 @@ func Load() (*Config, error) {
 		SessionDuration:        24 * time.Hour,
 		SessionSecure:          envBool("SESSION_SECURE", true),
 		SessionSameSite:        envStr("SESSION_SAMESITE", "lax"),
+		NotifyEnabled:          envBool("NOTIFY_ENABLED", false),
+		NotifyWebhookURL:       strings.TrimSpace(envStr("NOTIFY_WEBHOOK_URL", "")),
+		NotifyInboxTag:         strings.ToLower(strings.TrimSpace(envStr("NOTIFY_TAG", "inbox"))),
+		FeedEnabled:            envBool("FEED_ENABLED", false),
+		FeedInboxTag:           strings.ToLower(strings.TrimSpace(envStr("FEED_INBOX_TAG", "inbox"))),
 	}
 
 	var err error
@@ -125,6 +145,30 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.SessionDuration, err = envDuration("SESSION_DURATION", 24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.NotifyThreshold, err = envInt("NOTIFY_THRESHOLD", 20); err != nil {
+		return nil, err
+	}
+	if c.NotifyCooldown, err = envDuration("NOTIFY_COOLDOWN", time.Hour); err != nil {
+		return nil, err
+	}
+	if c.NotifyCheckEvery, err = envDuration("NOTIFY_CHECK_INTERVAL", 5*time.Minute); err != nil {
+		return nil, err
+	}
+	if c.NotifyTimeout, err = envDuration("NOTIFY_TIMEOUT", 10*time.Second); err != nil {
+		return nil, err
+	}
+	if c.FeedInterval, err = envDuration("FEED_INTERVAL", 30*time.Minute); err != nil {
+		return nil, err
+	}
+	if c.FeedFetchTimeout, err = envDuration("FEED_FETCH_TIMEOUT", 15*time.Second); err != nil {
+		return nil, err
+	}
+	if c.FeedMaxBodyBytes, err = envInt64("FEED_MAX_BODY_BYTES", 4<<20); err != nil {
+		return nil, err
+	}
+	if c.FeedMaxEntries, err = envInt("FEED_MAX_ENTRIES", 50); err != nil {
 		return nil, err
 	}
 
@@ -245,8 +289,85 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("MEDIALINK_SESSION_SAMESITE must be lax, strict or none")
 	}
+	if err := c.validateNotify(); err != nil {
+		return err
+	}
+	if err := c.validateFeed(); err != nil {
+		return err
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// validateNotify checks the notification options.
+//
+// The notification settings are only meaningful when notifications are
+// switched on, so the rest is validated only then: a half-configured but
+// disabled notification must not stop the app from starting.
+func (c *Config) validateNotify() error {
+	if !c.NotifyEnabled {
+		return nil
+	}
+	if c.NotifyThreshold < 1 {
+		return fmt.Errorf("MEDIALINK_NOTIFY_THRESHOLD must be at least 1")
+	}
+	if c.NotifyCooldown <= 0 {
+		return fmt.Errorf("MEDIALINK_NOTIFY_COOLDOWN must be positive")
+	}
+	if c.NotifyCheckEvery <= 0 {
+		return fmt.Errorf("MEDIALINK_NOTIFY_CHECK_INTERVAL must be positive")
+	}
+	if c.NotifyTimeout <= 0 {
+		return fmt.Errorf("MEDIALINK_NOTIFY_TIMEOUT must be positive")
+	}
+	if strings.TrimSpace(c.NotifyInboxTag) == "" {
+		return fmt.Errorf("MEDIALINK_NOTIFY_TAG must not be empty")
+	}
+	if strings.TrimSpace(c.NotifyWebhookURL) == "" {
+		return fmt.Errorf("MEDIALINK_NOTIFY_WEBHOOK_URL must be set when notifications are enabled")
+	}
+	// The webhook URL is operator-supplied and may well point at a host on the
+	// local network (a Home Assistant instance behind the same router), so
+	// private addresses are allowed here. It still has to be a real http(s)
+	// URL: a typo in the scheme would otherwise silently never deliver.
+	parsed, err := url.Parse(strings.TrimSpace(c.NotifyWebhookURL))
+	if err != nil {
+		return fmt.Errorf("MEDIALINK_NOTIFY_WEBHOOK_URL is not a valid URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("MEDIALINK_NOTIFY_WEBHOOK_URL must use http:// or https://")
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("MEDIALINK_NOTIFY_WEBHOOK_URL is missing a host")
+	}
+	return nil
+}
+
+// validateFeed checks the feed poller options.
+//
+// The feed settings are only meaningful when the poller is switched on, so
+// the rest is validated only then: a half-configured but disabled feed must
+// not stop the app from starting.
+func (c *Config) validateFeed() error {
+	if !c.FeedEnabled {
+		return nil
+	}
+	if c.FeedInterval <= 0 {
+		return fmt.Errorf("MEDIALINK_FEED_INTERVAL must be positive")
+	}
+	if c.FeedFetchTimeout <= 0 {
+		return fmt.Errorf("MEDIALINK_FEED_FETCH_TIMEOUT must be positive")
+	}
+	if c.FeedMaxBodyBytes < 1 {
+		return fmt.Errorf("MEDIALINK_FEED_MAX_BODY_BYTES must be at least 1")
+	}
+	if c.FeedMaxEntries < 1 {
+		return fmt.Errorf("MEDIALINK_FEED_MAX_ENTRIES must be at least 1")
+	}
+	if strings.TrimSpace(c.FeedInboxTag) == "" {
+		return fmt.Errorf("MEDIALINK_FEED_INBOX_TAG must not be empty")
 	}
 	return nil
 }
@@ -254,6 +375,18 @@ func (c *Config) validate() error {
 // ListenAddr returns the address the HTTP server should bind.
 func (c *Config) ListenAddr() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+}
+
+// HasNotifications reports whether the webhook notification channel is
+// enabled. The notifier is only wired up when this is true.
+func (c *Config) HasNotifications() bool {
+	return c.NotifyEnabled
+}
+
+// HasFeeds reports whether the feed poller is enabled. The poller is only
+// wired up when this is true.
+func (c *Config) HasFeeds() bool {
+	return c.FeedEnabled
 }
 
 // HasTokenAuth reports whether the token auth strategy is enabled. The web UI

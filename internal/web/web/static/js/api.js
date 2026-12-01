@@ -2,6 +2,11 @@
    localStorage. Every request is prefixed with the configured API base and
    carries the bearer token for the current session.
 
+   A 401 from any endpoint is announced on window as "medialink:unauthorized"
+   instead of being handled here: this file knows about auth headers and the
+   API base, not about pages or routes. app.js owns what the announcement
+   means (sending the user to the sign-in page).
+
    Endpoints:
      GET    /me
      GET    /items
@@ -16,6 +21,11 @@
      POST   /tags
      PATCH  /tags/{id}
      DELETE /tags/{id}
+     GET    /feeds
+     POST   /feeds
+     PATCH  /feeds/{id}
+     DELETE /feeds/{id}
+     POST   /feeds/{id}/refresh
      POST   /metadata/fetch
      GET    /stats
      GET    /changes */
@@ -60,6 +70,21 @@
         data = JSON.parse(text);
       } catch (e) {
         /* non-JSON response; leave data null */
+      }
+    }
+    // A 401 proves the session behind this request is gone — a revoked token
+    // and an expired OIDC cookie look identical from here — and several calls
+    // can discover it at once. Announce it on window and let the UI decide
+    // what that means. Fired before the promise resolves, so the caller never
+    // renders a response the redirect has already invalidated.
+    if (res.status === 401) {
+      try {
+        window.dispatchEvent(new CustomEvent("medialink:unauthorized", {
+          bubbles: true,
+          detail: { status: 401, path: path },
+        }));
+      } catch (e) {
+        /* no CustomEvent here: there is no UI listening either */
       }
     }
     // Successful mutations stamp the change token of the state they wrote, so
@@ -131,6 +156,21 @@
     },
     deleteTag: function (id) {
       return request("/tags/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    listFeeds: function () {
+      return request("/feeds");
+    },
+    createFeed: function (body) {
+      return request("/feeds", { method: "POST", body: body });
+    },
+    updateFeed: function (id, body) {
+      return request("/feeds/" + encodeURIComponent(id), { method: "PATCH", body: body });
+    },
+    deleteFeed: function (id) {
+      return request("/feeds/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    refreshFeed: function (id) {
+      return request("/feeds/" + encodeURIComponent(id) + "/refresh", { method: "POST" });
     },
     fetchMetadata: function (body) {
       return request("/metadata/fetch", { method: "POST", body: body });

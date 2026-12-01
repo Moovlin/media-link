@@ -5,11 +5,17 @@ Vanilla JavaScript for the UI (no build step).
 - `api.js` — defines `window.MediaLinkAPI` with one helper per endpoint
   (`me`, `listItems`, `getItem`, `createItem`, `replaceItem`, `patchItem`,
   `deleteItem`, `itemTagSuggestions`, `tagSuggestions`, `listTags`, `createTag`,
-  `renameTag`, `deleteTag`, `fetchMetadata`, `stats`, `changes`). It prefixes every
+  `renameTag`, `deleteTag`, `fetchMetadata`, `listFeeds`, `createFeed`,
+  `updateFeed`, `deleteFeed`, `refreshFeed`, `stats`, `changes`). It prefixes every
   call with the configured API base/UI base path and attaches `Authorization:
   Bearer <token>` from `localStorage` (`medialink-token`). Every result also
   carries `changeToken`, the `X-Change-Token` header a successful mutation reports
   for the state it wrote. Also exposes `window.MediaLinkToken()`.
+  A 401 is not an answer this file can act on: it knows about auth headers and
+  the base path, not about pages. So it announces the failure on `window` as
+  `medialink:unauthorized` (detail `{ status: 401, path }`) and lets `app.js`
+  decide what happens next. It dispatches before the promise resolves, so a
+  caller never renders a response the redirect has already invalidated.
 - `app.js` — UI state and rendering: client-side routing with `history.pushState`,
   filter form, item cards/detail, create/edit/delete and tag modals, metadata
   fetch action, stats rendering, sign-in, toasts and XSS-escaping `esc()` helper.
@@ -33,6 +39,23 @@ Vanilla JavaScript for the UI (no build step).
   swallowing the next observed difference) sets the baseline, and a poll that was
   already in flight when a mutation landed is discarded rather than moving the
   baseline backwards. A failed poll changes nothing at all.
+  A **401 from any API call** means the session is gone — a revoked token and an
+  expired OIDC cookie look the same from here — so the UI drops the stored token,
+  tears the poller down and does a full page load to `/session` with the current
+  path as `?redirect=`, which re-runs the server guard and returns the user
+  straight back if the cookie is still valid. The OIDC cookie itself is the
+  server's to manage and is never touched. Only the first 401 navigates: when
+  several requests fail at once the browser must not fire competing page loads,
+  so a latch closes after the first redirect and stays closed (the redirect is a
+  page load; the next page starts fresh). The sign-in page is the one place that
+  must not bounce — an anonymous visitor's own `/stats` request answers 401 there
+  — and `goToSignIn()` already finds nothing to do when the current path is
+  `/session`, so the page the user is being sent to is never itself redirected.
+  A 403, a 500 or a dropped connection is not a 401 and leaves both the token and
+  the page alone. The boot-time `/me` probe is the one exception, and it is the
+  old behaviour rather than a new one: it has always returned an anonymous
+  visitor to the sign-in page on any answer that is not a success, so a 403 or a
+  500 from `/me` still goes there.
 - The **inbox** (`/inbox`) is a triage queue of items carrying the `inbox` tag,
   oldest first. Each card carries an inline tag editor that is always visible, so
   a tag change needs no modal: applying it writes a tags-only `PATCH`, records the
@@ -96,6 +119,19 @@ Vanilla JavaScript for the UI (no build step).
   note trails the chips, so the tags lead and their provenance follows. A lone
   suggestion shows no note — there is nothing to compare it against.
 - `htmx.min.js` — vendored minified htmx (loaded by `layout.html`).
+
+- The **feeds** page (`/feeds`) lists subscriptions with the title (or URL), the
+  URL as a link, the tags, the last fetch time and, when the feed has a
+  `last_error`, the error under the title. Add/edit uses a modal with a URL, an
+  optional per-feed interval (`0` = use the global interval) and a plain
+  comma-separated tag field. A row can be refreshed now (toasts how many items
+  were created), edited, or deleted.
+  Deletion is a **two-step inline confirmation** — the first click arms the
+  Delete button (`data-confirm="1"`) and switching to any other Delete button
+  disarms it, the second click performs the delete. The shared item delete modal
+  is bound to item ids and titles, and a feed needs neither a dialog nor a
+  second piece of state. Every mutation adopts the response's change token and
+  re-renders the list; all server values are escaped with `esc()`.
 
 Keep all API calls going through `api.js` so auth headers and base-path prefixing
 stay consistent. Escape any server data inserted into `innerHTML`.

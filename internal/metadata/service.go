@@ -8,6 +8,7 @@ import (
 
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/model"
+	"github.com/media-link/media-link/internal/netguard"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -59,7 +60,7 @@ func NewService(cfg *config.Config, logger *slog.Logger, next Fetcher) Fetcher {
 // Fetch returns cached metadata when available, otherwise it performs one
 // fetch per URL even when several requests arrive at the same time.
 func (s *CachedFetcher) Fetch(ctx context.Context, rawURL string) (*model.Metadata, error) {
-	key := normalizeURL(rawURL)
+	key := netguard.NormalizeURL(rawURL)
 	if meta, ok := s.lookup(key); ok {
 		return meta, nil
 	}

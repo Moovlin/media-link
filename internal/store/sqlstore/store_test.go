@@ -3,11 +3,13 @@ package sqlstore_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/media-link/media-link/internal/model"
 	"github.com/media-link/media-link/internal/store"
@@ -523,5 +525,785 @@ func TestSuggestTagsHostWithoutPath(t *testing.T) {
 	}
 	if result.Suggestions[0].BasedOn != 2 {
 		t.Errorf("based_on = %d, want 2", result.Suggestions[0].BasedOn)
+	}
+}
+
+// TestCountItemsByTagEmptyAndUnknown covers the two "nothing matches" cases:
+// an item with no tags, and a tag name that was never created. Neither is an
+// error, both count zero.
+func TestCountItemsByTagEmptyAndUnknown(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag on empty database: %v", err)
+	} else if got != 0 {
+		t.Fatalf("count on empty database = %d, want 0", got)
+	}
+
+	untagged := sampleItem("untagged")
+	if err := st.CreateItem(ctx, untagged); err != nil {
+		t.Fatalf("create untagged item: %v", err)
+	}
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag untagged item: %v", err)
+	} else if got != 0 {
+		t.Fatalf("count for item without tags = %d, want 0", got)
+	}
+
+	if got, err := st.CountItemsByTag(ctx, "never-created"); err != nil {
+		t.Fatalf("CountItemsByTag unknown tag: %v", err)
+	} else if got != 0 {
+		t.Fatalf("count for unknown tag = %d, want 0", got)
+	}
+}
+
+func TestCountItemsByTagCountsItems(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	for _, tc := range []struct {
+		title string
+		tags  []string
+	}{
+		{"first", []string{"inbox"}},
+		{"second", []string{"inbox", "later"}},
+		{"third", []string{"archive"}},
+	} {
+		item := sampleItem(tc.title)
+		item.Tags = tc.tags
+		if err := st.CreateItem(ctx, item); err != nil {
+			t.Fatalf("create item %q: %v", tc.title, err)
+		}
+	}
+
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag: %v", err)
+	} else if got != 2 {
+		t.Fatalf("count = %d, want 2", got)
+	}
+}
+
+func TestCountItemsByTagFollowsTagRemoval(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	a := sampleItem("a")
+	a.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, a); err != nil {
+		t.Fatalf("create item a: %v", err)
+	}
+	b := sampleItem("b")
+	b.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, b); err != nil {
+		t.Fatalf("create item b: %v", err)
+	}
+
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag before removal: %v", err)
+	} else if got != 2 {
+		t.Fatalf("count before removal = %d, want 2", got)
+	}
+
+	a.Tags = nil
+	a.UpdatedAt = ""
+	if err := st.UpdateItem(ctx, a); err != nil {
+		t.Fatalf("update item a: %v", err)
+	}
+
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag after removal: %v", err)
+	} else if got != 1 {
+		t.Fatalf("count after removal = %d, want 1", got)
+	}
+}
+
+// TestCountItemsByTagNormalizesTagName pins the same normalization the list
+// filter applies: tags are stored lowercase, and the query is normalized too.
+func TestCountItemsByTagNormalizesTagName(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	mixed := sampleItem("mixed")
+	mixed.Tags = []string{"Inbox"}
+	if err := st.CreateItem(ctx, mixed); err != nil {
+		t.Fatalf("create item with mixed-case tag: %v", err)
+	}
+
+	if got, err := st.CountItemsByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("CountItemsByTag lower query: %v", err)
+	} else if got != 1 {
+		t.Fatalf("count for lower query = %d, want 1", got)
+	}
+	if got, err := st.CountItemsByTag(ctx, "  INBOX  "); err != nil {
+		t.Fatalf("CountItemsByTag upper query: %v", err)
+	} else if got != 1 {
+		t.Fatalf("count for upper query = %d, want 1", got)
+	}
+}
+
+// createdOf reads an item back and returns the creation time the store
+// persisted for it, which is what NewestItemByTag reports.
+func createdOf(t *testing.T, st *sqlstore.SQLStore, id string) string {
+	t.Helper()
+	item, err := st.GetItem(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get item %q: %v", id, err)
+	}
+	if item.CreatedAt == "" {
+		t.Fatalf("item %q has an empty created_at", id)
+	}
+	return item.CreatedAt
+}
+
+// TestNewestItemByTagEmptyDatabase pins the "nothing carries the tag" answer for
+// an empty database: an empty string, not an error and not a zero timestamp.
+func TestNewestItemByTagEmptyDatabase(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	got, err := st.NewestItemByTag(ctx, "inbox")
+	if err != nil {
+		t.Fatalf("NewestItemByTag on empty database: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("newest on empty database = %q, want %q", got, "")
+	}
+}
+
+// TestNewestItemByTagUntaggedAndUnknown covers the two ways a tag can match no
+// item: the item exists but carries no tags, and the tag name was never used.
+func TestNewestItemByTagUntaggedAndUnknown(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	untagged := sampleItem("untagged")
+	if err := st.CreateItem(ctx, untagged); err != nil {
+		t.Fatalf("create untagged item: %v", err)
+	}
+	if got, err := st.NewestItemByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("NewestItemByTag untagged item: %v", err)
+	} else if got != "" {
+		t.Fatalf("newest for item without tags = %q, want %q", got, "")
+	}
+
+	if got, err := st.NewestItemByTag(ctx, "never-created"); err != nil {
+		t.Fatalf("NewestItemByTag unknown tag: %v", err)
+	} else if got != "" {
+		t.Fatalf("newest for unknown tag = %q, want %q", got, "")
+	}
+}
+
+// TestNewestItemByTagReturnsCreationTime pins the value itself: the item's own
+// created_at, which the store stamped at insert time.
+func TestNewestItemByTagReturnsCreationTime(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	item := sampleItem("solo")
+	item.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, item); err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+
+	want := createdOf(t, st, item.ID)
+	got, err := st.NewestItemByTag(ctx, "inbox")
+	if err != nil {
+		t.Fatalf("NewestItemByTag: %v", err)
+	}
+	if got != want {
+		t.Fatalf("newest = %q, want the item's created_at %q", got, want)
+	}
+}
+
+// TestNewestItemByTagReturnsNewestNotOldest is the notifier's core question:
+// when several items carry the tag, the answer is the newest creation time.
+func TestNewestItemByTagReturnsNewestNotOldest(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	older := sampleItem("older")
+	older.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, older); err != nil {
+		t.Fatalf("create older item: %v", err)
+	}
+	// The store stamps created_at from the wall clock, so the timestamps only
+	// differ if the two inserts are not in the same instant.
+	time.Sleep(2 * time.Millisecond)
+
+	newer := sampleItem("newer")
+	newer.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, newer); err != nil {
+		t.Fatalf("create newer item: %v", err)
+	}
+
+	olderAt := createdOf(t, st, older.ID)
+	newerAt := createdOf(t, st, newer.ID)
+	if newerAt == olderAt {
+		t.Fatalf("both items share created_at %q; the test needs distinct timestamps", newerAt)
+	}
+
+	got, err := st.NewestItemByTag(ctx, "inbox")
+	if err != nil {
+		t.Fatalf("NewestItemByTag: %v", err)
+	}
+	if got != newerAt {
+		t.Fatalf("newest = %q, want the later item's created_at %q", got, newerAt)
+	}
+	if got == olderAt {
+		t.Fatalf("newest = %q, which is the older item; want the newest", got)
+	}
+}
+
+// TestNewestItemByTagFollowsTagRemoval is the case the notifier depends on: when
+// the newest item loses the tag, the answer must fall back to the previous
+// item, not stay pinned to the one that no longer carries it.
+func TestNewestItemByTagFollowsTagRemoval(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	previous := sampleItem("previous")
+	previous.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, previous); err != nil {
+		t.Fatalf("create previous item: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	newest := sampleItem("newest")
+	newest.Tags = []string{"inbox"}
+	if err := st.CreateItem(ctx, newest); err != nil {
+		t.Fatalf("create newest item: %v", err)
+	}
+
+	previousAt := createdOf(t, st, previous.ID)
+	newestAt := createdOf(t, st, newest.ID)
+	if got, err := st.NewestItemByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("NewestItemByTag before removal: %v", err)
+	} else if got != newestAt {
+		t.Fatalf("newest before removal = %q, want %q", got, newestAt)
+	}
+
+	// UpdateItem replaces the whole tag set, so nil clears the tag; a cleared
+	// updated_at makes the store stamp a fresh one, as the handlers do.
+	newest.Tags = nil
+	newest.UpdatedAt = ""
+	if err := st.UpdateItem(ctx, newest); err != nil {
+		t.Fatalf("update newest item: %v", err)
+	}
+
+	got, err := st.NewestItemByTag(ctx, "inbox")
+	if err != nil {
+		t.Fatalf("NewestItemByTag after removal: %v", err)
+	}
+	if got != previousAt {
+		t.Fatalf("newest after removal = %q, want the previous item's created_at %q", got, previousAt)
+	}
+}
+
+// TestNewestItemByTagNormalizesTagName mirrors
+// TestCountItemsByTagNormalizesTagName: tags are stored lowercase and the query
+// name is normalized the same way, so mixed case and surrounding spaces match.
+func TestNewestItemByTagNormalizesTagName(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	mixed := sampleItem("mixed")
+	mixed.Tags = []string{"InBox"}
+	if err := st.CreateItem(ctx, mixed); err != nil {
+		t.Fatalf("create item with mixed-case tag: %v", err)
+	}
+	want := createdOf(t, st, mixed.ID)
+
+	if got, err := st.NewestItemByTag(ctx, "inbox"); err != nil {
+		t.Fatalf("NewestItemByTag lower query: %v", err)
+	} else if got != want {
+		t.Fatalf("newest for lower query = %q, want %q", got, want)
+	}
+	if got, err := st.NewestItemByTag(ctx, "  INBOX  "); err != nil {
+		t.Fatalf("NewestItemByTag upper query: %v", err)
+	} else if got != want {
+		t.Fatalf("newest for upper query = %q, want %q", got, want)
+	}
+}
+
+// newFeedStore opens a migrated SQLite database and hands back both the store
+// and the connection, so tests that care about the rows themselves (rather than
+// only what the store reports) can query them directly.
+func newFeedStore(t *testing.T) (*sqlstore.SQLStore, *sql.DB) {
+	t.Helper()
+	db, err := sqlite.Open(filepath.Join(tempDir(t), "feeds.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := store.Migrate(context.Background(), db, store.SQLite, nil); err != nil {
+		_ = db.Close()
+		t.Fatalf("migrate: %v", err)
+	}
+	st := sqlstore.New(db, store.SQLite)
+	t.Cleanup(func() { _ = st.Close() })
+	return st, db
+}
+
+// TestFeedsMigrationObjectsExist pins the objects migration 0004 creates: both
+// tables and the URL index the global dedupe lookup relies on.
+func TestFeedsMigrationObjectsExist(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(tempDir(t), "feeds-migration.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	if err := store.Migrate(context.Background(), db, store.SQLite, nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	for _, tc := range []struct {
+		kind string
+		name string
+		// tbl is only meaningful for indexes; empty for tables.
+		tbl string
+	}{
+		{"table", "feeds", ""},
+		{"table", "feed_items", ""},
+		{"index", "idx_feed_items_url", "feed_items"},
+	} {
+		query := "SELECT name FROM sqlite_master WHERE type = ? AND name = ?"
+		args := []any{tc.kind, tc.name}
+		if tc.tbl != "" {
+			query += " AND tbl_name = ?"
+			args = append(args, tc.tbl)
+		}
+		var name string
+		err := db.QueryRow(query, args...).Scan(&name)
+		if err != nil && err != sql.ErrNoRows {
+			t.Fatalf("look up %s %q: %v", tc.kind, tc.name, err)
+		}
+		if err == sql.ErrNoRows {
+			t.Fatalf("%s %q is missing", tc.kind, tc.name)
+		}
+	}
+}
+
+// TestCreateFeedDefaults pins the values the store fills in for a brand-new
+// subscription: identity, timestamps and a usable (non-nil) tag list.
+func TestCreateFeedDefaults(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+	if feed.ID == "" {
+		t.Fatal("create feed left the ID empty")
+	}
+	if feed.CreatedAt == "" || feed.UpdatedAt == "" {
+		t.Fatalf("create feed left timestamps empty: created=%q updated=%q", feed.CreatedAt, feed.UpdatedAt)
+	}
+	if feed.Tags == nil {
+		t.Fatal("create feed left tags nil")
+	}
+
+	read, err := st.GetFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("get feed: %v", err)
+	}
+	if read.URL != feed.URL {
+		t.Fatalf("url = %q, want %q", read.URL, feed.URL)
+	}
+	if read.Tags == nil {
+		t.Fatal("stored tags are nil, want an empty slice")
+	}
+	if len(read.Tags) != 0 {
+		t.Fatalf("tags = %v, want empty", read.Tags)
+	}
+	if read.EntryCount != 0 {
+		t.Fatalf("entry_count = %d, want 0", read.EntryCount)
+	}
+	if read.LastFetchedAt != nil {
+		t.Fatalf("last_fetched_at = %v, want nil", read.LastFetchedAt)
+	}
+}
+
+// TestCreateFeedDuplicateURL is the handler's 409: a second subscription for a
+// URL that is already subscribed must surface as store.ErrDuplicate.
+func TestCreateFeedDuplicateURL(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, first); err != nil {
+		t.Fatalf("create first feed: %v", err)
+	}
+
+	second := &model.Feed{URL: "https://example.com/feed.xml"}
+	err := st.CreateFeed(ctx, second)
+	if err == nil {
+		t.Fatal("second create with the same URL succeeded, want ErrDuplicate")
+	}
+	if !errors.Is(err, store.ErrDuplicate) {
+		t.Fatalf("error = %v, want store.ErrDuplicate", err)
+	}
+}
+
+// TestGetFeedMissing covers both lookup paths for a row that does not exist.
+func TestGetFeedMissing(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	if _, err := st.GetFeed(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetFeed error = %v, want store.ErrNotFound", err)
+	}
+	if _, err := st.GetFeedByURL(ctx, "https://example.com/nope.xml"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetFeedByURL error = %v, want store.ErrNotFound", err)
+	}
+}
+
+// TestGetFeedByURL finds the subscription by its URL, which is how the poller
+// and the duplicate check look a feed up.
+func TestGetFeedByURL(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml", Title: "Example"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	read, err := st.GetFeedByURL(ctx, feed.URL)
+	if err != nil {
+		t.Fatalf("get feed by url: %v", err)
+	}
+	if read.ID != feed.ID {
+		t.Fatalf("id = %q, want %q", read.ID, feed.ID)
+	}
+}
+
+// TestListFeedsOrdering pins the display order: title first, then URL as the
+// tie-breaker, so feeds with the same title never swap between renders.
+func TestListFeedsOrdering(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	for _, feed := range []*model.Feed{
+		{URL: "https://example.com/zeta.xml", Title: "zeta"},
+		{URL: "https://example.com/b.xml", Title: "same"},
+		{URL: "https://example.com/a.xml", Title: "same"},
+		{URL: "https://example.com/alpha.xml", Title: "alpha"},
+	} {
+		if err := st.CreateFeed(ctx, feed); err != nil {
+			t.Fatalf("create feed %q: %v", feed.URL, err)
+		}
+	}
+
+	feeds, err := st.ListFeeds(ctx)
+	if err != nil {
+		t.Fatalf("list feeds: %v", err)
+	}
+	want := []string{"alpha", "same", "same", "zeta"}
+	if len(feeds) != len(want) {
+		t.Fatalf("len(feeds) = %d, want %d", len(feeds), len(want))
+	}
+	for i := range want {
+		if feeds[i].Title != want[i] {
+			t.Fatalf("feeds[%d].Title = %q, want %q", i, feeds[i].Title, want[i])
+		}
+	}
+	if feeds[1].URL != "https://example.com/a.xml" {
+		t.Fatalf("same-title feeds out of URL order: %q then %q", feeds[1].URL, feeds[2].URL)
+	}
+
+	// The empty database is not an error and not a nil slice.
+	empty := newSyncStore(t)
+	none, err := empty.ListFeeds(ctx)
+	if err != nil {
+		t.Fatalf("list feeds on empty database: %v", err)
+	}
+	if none == nil {
+		t.Fatal("list feeds returned nil, want an empty slice")
+	}
+	if len(none) != 0 {
+		t.Fatalf("feeds on empty database = %v, want empty", none)
+	}
+}
+
+// TestUpdateFeedReplacesFields covers the three editable fields. Tags move as a
+// set, so replacing them must drop the old ones rather than merge.
+func TestUpdateFeedReplacesFields(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{
+		URL:          "https://example.com/feed.xml",
+		Title:        "Old title",
+		Tags:         []string{"old"},
+		IntervalSecs: 3600,
+	}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	feed.Title = "New title"
+	feed.Tags = []string{"news", "tech"}
+	feed.IntervalSecs = 900
+	if err := st.UpdateFeed(ctx, feed); err != nil {
+		t.Fatalf("update feed: %v", err)
+	}
+
+	read, err := st.GetFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("get feed: %v", err)
+	}
+	if read.Title != "New title" {
+		t.Errorf("title = %q, want %q", read.Title, "New title")
+	}
+	if read.IntervalSecs != 900 {
+		t.Errorf("interval_seconds = %d, want 900", read.IntervalSecs)
+	}
+	if len(read.Tags) != 2 || read.Tags[0] != "news" || read.Tags[1] != "tech" {
+		t.Errorf("tags = %v, want [news tech]", read.Tags)
+	}
+
+	// Clearing the tags stores an empty list, never nil.
+	feed.Tags = nil
+	if err := st.UpdateFeed(ctx, feed); err != nil {
+		t.Fatalf("update feed without tags: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after tag clear: %v", err)
+	}
+	if read.Tags == nil || len(read.Tags) != 0 {
+		t.Fatalf("tags = %v, want an empty slice", read.Tags)
+	}
+
+	// A missing row is not silently ignored.
+	if err := st.UpdateFeed(ctx, &model.Feed{ID: "nope"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("UpdateFeed on missing row = %v, want store.ErrNotFound", err)
+	}
+}
+
+// TestRecordFeedFetch pins the poll bookkeeping: validators and the fetch time
+// land together, and a successful fetch clears the last error.
+func TestRecordFeedFetch(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	fetchedAt := "2026-11-30T10:00:00.000000001Z"
+	if err := st.RecordFeedFetch(ctx, feed.ID, `"etag-1"`, "Mon, 30 Nov 2026 10:00:00 GMT", fetchedAt, ""); err != nil {
+		t.Fatalf("record feed fetch: %v", err)
+	}
+
+	read, err := st.GetFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("get feed: %v", err)
+	}
+	if read.ETag != `"etag-1"` {
+		t.Errorf("etag = %q", read.ETag)
+	}
+	if read.LastModified != "Mon, 30 Nov 2026 10:00:00 GMT" {
+		t.Errorf("last_modified = %q", read.LastModified)
+	}
+	if read.LastFetchedAt == nil || *read.LastFetchedAt != fetchedAt {
+		t.Errorf("last_fetched_at = %v, want %q", read.LastFetchedAt, fetchedAt)
+	}
+	if read.LastError != "" {
+		t.Errorf("last_error = %q, want empty", read.LastError)
+	}
+
+	// A failure keeps whatever validators the caller passes (the poller
+	// preserves the old ones) and records the message.
+	if err := st.RecordFeedFetch(ctx, feed.ID, `"etag-1"`, "Mon, 30 Nov 2026 10:00:00 GMT", fetchedAt, "boom"); err != nil {
+		t.Fatalf("record failed fetch: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after failure: %v", err)
+	}
+	if read.LastError != "boom" {
+		t.Fatalf("last_error = %q, want boom", read.LastError)
+	}
+
+	// The next success must clear it, or the UI keeps showing a stale failure.
+	if err := st.RecordFeedFetch(ctx, feed.ID, "", "", fetchedAt, ""); err != nil {
+		t.Fatalf("record recovery: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after recovery: %v", err)
+	}
+	if read.LastError != "" {
+		t.Fatalf("last_error = %q, want empty after a successful fetch", read.LastError)
+	}
+}
+
+// TestSeenFeedEntries covers the first-fetch backfill check: an empty batch is
+// fine, unseen GUIDs are absent from the answer and seen ones are present.
+func TestSeenFeedEntries(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	seen, err := st.SeenFeedEntries(ctx, feed.ID, map[string]string{})
+	if err != nil {
+		t.Fatalf("SeenFeedEntries with no guids: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("seen = %v, want empty", seen)
+	}
+
+	batch := map[string]string{
+		"guid-1": "https://example.com/1",
+		"guid-2": "https://example.com/2",
+	}
+	if seen, err = st.SeenFeedEntries(ctx, feed.ID, batch); err != nil {
+		t.Fatalf("SeenFeedEntries before marking: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("seen = %v, want empty before anything was marked", seen)
+	}
+
+	if err := st.MarkFeedEntrySeen(ctx, feed.ID, "guid-1", "item-1", batch["guid-1"]); err != nil {
+		t.Fatalf("mark entry seen: %v", err)
+	}
+
+	if seen, err = st.SeenFeedEntries(ctx, feed.ID, batch); err != nil {
+		t.Fatalf("SeenFeedEntries after marking: %v", err)
+	}
+	if len(seen) != 1 || !seen["guid-1"] {
+		t.Fatalf("seen = %v, want only guid-1", seen)
+	}
+
+	// A GUID seen under another feed is not seen for this one.
+	other := &model.Feed{URL: "https://example.com/other.xml"}
+	if err := st.CreateFeed(ctx, other); err != nil {
+		t.Fatalf("create other feed: %v", err)
+	}
+	if seen, err = st.SeenFeedEntries(ctx, other.ID, batch); err != nil {
+		t.Fatalf("SeenFeedEntries for other feed: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("seen = %v for a different feed, want empty", seen)
+	}
+}
+
+// TestMarkFeedEntrySeenIsIdempotent is the poller's retry safety net: replaying
+// the same entry must not fail, must not duplicate the row and must not inflate
+// the feed's entry count.
+func TestMarkFeedEntrySeenIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	st, db := newFeedStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	if err := st.MarkFeedEntrySeen(ctx, feed.ID, "guid-1", "item-1", "https://example.com/1"); err != nil {
+		t.Fatalf("first mark: %v", err)
+	}
+	if err := st.MarkFeedEntrySeen(ctx, feed.ID, "guid-1", "item-1", "https://example.com/1"); err != nil {
+		t.Fatalf("second mark: %v", err)
+	}
+	// A later poll that turns the same GUID into a different item updates the
+	// row in place; it is still one row and still one entry.
+	if err := st.MarkFeedEntrySeen(ctx, feed.ID, "guid-1", "item-2", "https://example.com/1b"); err != nil {
+		t.Fatalf("third mark with new item: %v", err)
+	}
+
+	var rows int
+	if err := db.QueryRow("SELECT COUNT(*) FROM feed_items WHERE feed_id = ?", feed.ID).Scan(&rows); err != nil {
+		t.Fatalf("count feed_items: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("feed_items rows = %d, want 1", rows)
+	}
+
+	var itemID, entryURL string
+	if err := db.QueryRow(
+		"SELECT item_id, url FROM feed_items WHERE feed_id = ? AND guid = ?", feed.ID, "guid-1",
+	).Scan(&itemID, &entryURL); err != nil {
+		t.Fatalf("read feed_item: %v", err)
+	}
+	if itemID != "item-2" || entryURL != "https://example.com/1b" {
+		t.Fatalf("feed_item = (%q, %q), want the latest mark", itemID, entryURL)
+	}
+
+	read, err := st.GetFeed(ctx, feed.ID)
+	if err != nil {
+		t.Fatalf("get feed: %v", err)
+	}
+	if read.EntryCount != 1 {
+		t.Fatalf("entry_count = %d, want 1", read.EntryCount)
+	}
+
+	// A genuinely new GUID for the same feed still counts.
+	if err := st.MarkFeedEntrySeen(ctx, feed.ID, "guid-2", "item-3", "https://example.com/2"); err != nil {
+		t.Fatalf("mark second entry: %v", err)
+	}
+	if read, err = st.GetFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("get feed after second entry: %v", err)
+	}
+	if read.EntryCount != 2 {
+		t.Fatalf("entry_count = %d, want 2", read.EntryCount)
+	}
+}
+
+// TestItemExistsByURL pins the global dedupe question.
+func TestItemExistsByURL(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	if exists, err := st.ItemExistsByURL(ctx, "https://example.com/missing"); err != nil {
+		t.Fatalf("ItemExistsByURL on empty database: %v", err)
+	} else if exists {
+		t.Fatal("ItemExistsByURL reported a missing item as present")
+	}
+
+	item := sampleItem("dedupe")
+	item.URL = "https://example.com/already-here"
+	if err := st.CreateItem(ctx, item); err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+
+	if exists, err := st.ItemExistsByURL(ctx, "https://example.com/already-here"); err != nil {
+		t.Fatalf("ItemExistsByURL for existing item: %v", err)
+	} else if !exists {
+		t.Fatal("ItemExistsByURL did not find the item it just saved")
+	}
+	if exists, err := st.ItemExistsByURL(ctx, "https://example.com/somewhere-else"); err != nil {
+		t.Fatalf("ItemExistsByURL for other url: %v", err)
+	} else if exists {
+		t.Fatal("ItemExistsByURL matched a different URL")
+	}
+}
+
+// TestDeleteFeed reports whether a row existed and, on success, removes the
+// subscription.
+func TestDeleteFeed(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	feed := &model.Feed{URL: "https://example.com/feed.xml"}
+	if err := st.CreateFeed(ctx, feed); err != nil {
+		t.Fatalf("create feed: %v", err)
+	}
+
+	removed, err := st.DeleteFeed(ctx, feed.ID)
+	if err != nil || !removed {
+		t.Fatalf("delete feed: removed=%v err=%v", removed, err)
+	}
+	if _, err := st.GetFeed(ctx, feed.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetFeed after delete = %v, want store.ErrNotFound", err)
+	}
+
+	removed, err = st.DeleteFeed(ctx, feed.ID)
+	if err != nil || removed {
+		t.Fatalf("delete missing feed: removed=%v err=%v, want false, nil", removed, err)
 	}
 }

@@ -6,7 +6,7 @@ are embedded with `//go:embed web`; there is no JS build step.
 - `web.go` — `New(cfg, version)` parses `web/templates/*.html` and builds a
   `UIConfig` (API base, UI base path, sign-in visibility, OIDC login/logout
   URLs, metadata flag, version). `ServeHTTP`/`Serve` route on the (base-path-stripped) request path:
-  `/` → index, `/item/{id}` → item, `/tags`, `/stats`, `/session`; `render()`
+  `/` → index, `/item/{id}` → item, `/tags`, `/feeds`, `/stats`, `/session`; `render()`
   executes the named `{{define}}` block with title, active path, principal and
   config. `WebFS` is the embedded FS consumed by `internal/api` for static files.
 - `web/README.md` — notes on the dark design system in `static/css/app.css`.

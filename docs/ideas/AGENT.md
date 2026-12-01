@@ -10,7 +10,8 @@ open questions that need a decision, and a rough size.
   them (inbox feed, tag auto-suggestion) are implemented; see the
   `**Status:**` convention below.
 - `medium-term/` — condensed. In-app watch queue, RSS feed scraping, YouTube
-  monitoring, notifications, private feed scraping.
+  monitoring, notifications (implemented, webhook channel), private feed
+  scraping, timestamp ordering.
 - `long-term/` — condensed. iOS app/widget/share sheet, Home Assistant
   integration.
 
