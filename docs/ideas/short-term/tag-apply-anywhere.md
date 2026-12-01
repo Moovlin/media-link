@@ -133,9 +133,10 @@ can be seen and undone, and the "Clear filters" button clearing it too.
   row, and the empty case says so instead of the dropdown disappearing.
 - **The item detail page has a picker** (scope `d`): the item's own tags as
   checked chips, a tag search, and an "Apply tags" button that sends a
-  tags-only PATCH carrying names.
+  tags-only PATCH carrying names. The picker is the only place the item's
+  tags are drawn — they are not repeated as a read-only list above it.
 - **A card's tag chip filters the list** by that tag, with a visible removable
-  chip for the active tag filter. "Clear filters" clears it as well.
+  chip in the search bar. "Clear filters" clears it as well.
 - **Touch targets** were enlarged for coarse pointers: the dropdown options
   and the search field are at least 44px tall, the picker chips 40px. The
   hover states are guarded with `@media (hover: hover)`, because on a touch
@@ -149,3 +150,11 @@ can be seen and undone, and the "Clear filters" button clearing it too.
   rendered.
 - `state.tag` was declared but never set, and no UI exposed a tag filter even
   though the store supported `?tag=` end to end.
+- The detail page never loaded the tag list, so the item's own tags would
+  have been drawn under a placeholder name.
+- The client cached the tag list for the whole session, so a tag created in
+  another tab could not be applied. The search now reloads the list when the
+  field is focused.
+- The tag filter chip was first drawn inside the filter panel, which is
+  collapsed by default: the badge said a filter was on without saying which
+  one. It sits in the search bar now.
