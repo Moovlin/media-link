@@ -1962,9 +1962,7 @@
   }
 
   function renderDetail(item) {
-    var tags = item.tags || [];
     var md = item.metadata || {};
-    var chip = tags.map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join("");
     return '<div class="item-detail">' +
       '<div class="item-main">' +
       '<h1 class="item-title">' + esc(item.title) + '</h1>' +
@@ -1979,11 +1977,13 @@
       starsHTML(item.rating) +
       '<span class="muted">' + esc(item.created_at) + '</span>' +
       '</div>' +
-      (chip ? '<div class="tags">' + chip + '</div>' : "") +
       // The tag editor. It carries the scope "d", which is what the tag
       // search looks up: the picker, the input, the results list and the
       // prompt all take the scope as their element id suffix. The search
       // finds another tag or creates a new one; the button writes them.
+      //
+      // The editor shows the item's tags as checked chips, so they are not
+      // drawn twice: once as a read-only list and once as the picker.
       detailTagEditorHTML(item) +
       '<div class="item-actions">' +
       '<button type="button" class="btn" data-action="edit" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
