@@ -59,9 +59,10 @@ type Store interface {
 	// notes.
 	SuggestTags(ctx context.Context, item *model.Item) (*model.TagSuggestions, error)
 
-	// ChangeToken returns a token that changes whenever an item or a tag is
-	// created, updated, renamed or deleted. Clients poll it so that a write in
-	// one browser tab can be picked up by the others.
+	// ChangeToken returns a token that changes whenever an item, a tag or a
+	// queue entry is created, updated, renamed, deleted, consumed, restored or
+	// reordered. Clients poll it so that a write in one browser tab can be
+	// picked up by the others.
 	ChangeToken(ctx context.Context) (string, error)
 
 	CreateFeed(ctx context.Context, feed *model.Feed) error
@@ -90,6 +91,39 @@ type Store interface {
 	// It is the global dedupe rule: an entry whose URL is already in the library
 	// is skipped.
 	ItemExistsByURL(ctx context.Context, url string) (bool, error)
+
+	// CreateQueueEntry adds an item to the end of the queue.
+	//
+	// An item can be in the queue at most once. Re-queueing an item that was
+	// consumed earlier reactivates the existing entry and moves it to the
+	// end. It returns ErrDuplicate when the item is already active.
+	CreateQueueEntry(ctx context.Context, itemID string) (*model.QueueEntry, error)
+
+	// GetQueueEntry returns a single queue entry, with its item.
+	GetQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error)
+
+	// ListQueueEntries returns the queue in playing order, with each
+	// entry's item.
+	//
+	// Active entries come first, ordered by position. When includeConsumed
+	// is true the consumed entries follow, most recently consumed first.
+	ListQueueEntries(ctx context.Context, includeConsumed bool) ([]model.QueueEntry, error)
+
+	// DeleteQueueEntry removes an entry from the queue entirely, consumed
+	// or not. It reports whether a row was removed.
+	DeleteQueueEntry(ctx context.Context, id string) (bool, error)
+
+	// ConsumeQueueEntry marks an entry as consumed and returns it. The
+	// remaining active entries are renumbered so the positions stay dense.
+	ConsumeQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error)
+
+	// RestoreQueueEntry clears the consumed timestamp and appends the entry
+	// to the end of the queue.
+	RestoreQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error)
+
+	// ReorderQueueEntry moves an active entry to the given position and
+	// renumbers the queue. Positions outside the queue are clamped.
+	ReorderQueueEntry(ctx context.Context, id string, position int) (*model.QueueEntry, error)
 }
 
 // ErrNotFound is returned when a requested row does not exist.

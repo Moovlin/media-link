@@ -886,19 +886,22 @@ func (s *SQLStore) queryCounts(ctx context.Context, query string, out *[]model.C
 	return rows.Err()
 }
 
-// changeTokenQuery folds both mutable tables into one statement, so the poll
-// costs a single round trip. Each MAX(updated_at) is an index seek (the DESC
-// indexes put the newest value first) and each COUNT(*) walks the narrowest
-// index instead of the table rows, which keeps the query cheap enough to run
-// every few seconds from every open tab.
+// changeTokenQuery folds the mutable tables into one statement, so the poll
+// costs a single round trip. Where a DESC updated_at index exists (media_items
+// and tags) each MAX(updated_at) is an index seek; queue_entries is tiny, so
+// scanning it for the same aggregate is negligible. Each COUNT(*) walks the
+// narrowest index instead of the table rows, which keeps the query cheap enough
+// to run every few seconds from every open tab.
 const changeTokenQuery = `SELECT
 	(SELECT COUNT(*) FROM media_items),
 	(SELECT COALESCE(MAX(updated_at), '') FROM media_items),
 	(SELECT COUNT(*) FROM tags),
-	(SELECT COALESCE(MAX(updated_at), '') FROM tags)`
+	(SELECT COALESCE(MAX(updated_at), '') FROM tags),
+	(SELECT COUNT(*) FROM queue_entries),
+	(SELECT COALESCE(MAX(updated_at), '') FROM queue_entries)`
 
-// ChangeToken returns a token that changes whenever an item or a tag is
-// created, updated, renamed or deleted.
+// ChangeToken returns a token that changes whenever an item, a tag or a queue
+// entry is created, updated, renamed, deleted, consumed, restored or reordered.
 //
 // Neither aggregate covers everything on its own:
 //
@@ -912,18 +915,22 @@ const changeTokenQuery = `SELECT
 // and a delete-only interval always changes COUNT.
 //
 // Tag *usage* (which items carry a tag) is covered too: media_tags is only ever
-// rewritten by CreateItem/UpdateItem, which bump media_items.updated_at.
+// rewritten by CreateItem/UpdateItem, which bump media_items.updated_at. Queue
+// entries are covered the same way: consuming, restoring and reordering leave
+// the row count alone, so each stamps updated_at.
 func (s *SQLStore) ChangeToken(ctx context.Context) (string, error) {
 	var itemCount int
 	var itemUpdated string
 	var tagCount int
 	var tagUpdated string
+	var queueCount int
+	var queueUpdated string
 	err := s.db.QueryRowContext(ctx, s.dialect.Query(changeTokenQuery)).
-		Scan(&itemCount, &itemUpdated, &tagCount, &tagUpdated)
+		Scan(&itemCount, &itemUpdated, &tagCount, &tagUpdated, &queueCount, &queueUpdated)
 	if err != nil {
 		return "", fmt.Errorf("change token: %w", err)
 	}
-	return fmt.Sprintf("i:%d:%s|t:%d:%s", itemCount, itemUpdated, tagCount, tagUpdated), nil
+	return fmt.Sprintf("i:%d:%s|t:%d:%s|q:%d:%s", itemCount, itemUpdated, tagCount, tagUpdated, queueCount, queueUpdated), nil
 }
 
 // Suggestion signal weights. Host is the strongest single signal, media type
@@ -1636,4 +1643,478 @@ func (s *SQLStore) ItemExistsByURL(ctx context.Context, itemURL string) (bool, e
 		return false, fmt.Errorf("item exists by url: %w", err)
 	}
 	return true, nil
+}
+
+// queueEntryColumns lists the queue_entries columns selected for every queue
+// query, in the order scanQueueEntry expects them.
+const queueEntryColumns = `id, item_id, position, consumed_at, added_at, updated_at`
+
+func scanQueueEntry(row scanner) (*model.QueueEntry, error) {
+	var entry model.QueueEntry
+	var consumed sql.NullString
+	err := row.Scan(&entry.ID, &entry.ItemID, &entry.Position, &consumed,
+		&entry.AddedAt, &entry.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if consumed.Valid {
+		v := consumed.String
+		entry.ConsumedAt = &v
+	}
+	return &entry, nil
+}
+
+// loadItemsByIDs loads a batch of items with their tags in two queries (one for
+// the rows, one for the tags) instead of one round trip per entry. The result is
+// keyed by item ID so callers can attach each item to its queue entry.
+func (s *SQLStore) loadItemsByIDs(ctx context.Context, ids []string) (map[string]*model.Item, error) {
+	out := make(map[string]*model.Item, len(ids))
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	clause, args := inClause(unique)
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(
+		"SELECT "+itemColumns+" FROM media_items i WHERE i.id IN ("+clause+")"), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]*model.Item, 0, len(unique))
+	for rows.Next() {
+		item, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[item.ID] = item
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	tags, err := s.loadTags(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if row := tags[item.ID]; row != nil {
+			item.Tags = row.Names
+			item.TagIDs = row.IDs
+		}
+		if item.Tags == nil {
+			item.Tags = []string{}
+		}
+		if item.TagIDs == nil {
+			item.TagIDs = []string{}
+		}
+	}
+	return out, nil
+}
+
+// attachQueueItems fills the Item field of every entry from one batched load.
+func (s *SQLStore) attachQueueItems(ctx context.Context, entries []model.QueueEntry) error {
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.ItemID)
+	}
+	items, err := s.loadItemsByIDs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		entries[i].Item = items[entries[i].ItemID]
+	}
+	return nil
+}
+
+func (s *SQLStore) queryQueueEntries(ctx context.Context, query string) ([]model.QueueEntry, error) {
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := []model.QueueEntry{}
+	for rows.Next() {
+		entry, err := scanQueueEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, *entry)
+	}
+	return entries, rows.Err()
+}
+
+// nextQueuePosition returns the position one past the last active entry. Active
+// positions are kept dense (0..n-1), so this is also the active row count.
+func (s *SQLStore) nextQueuePosition(ctx context.Context, tx *sql.Tx) (int, error) {
+	var maxPosition sql.NullInt64
+	err := tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT MAX(position) FROM queue_entries WHERE consumed_at IS NULL")).Scan(&maxPosition)
+	if err != nil {
+		return 0, fmt.Errorf("read queue position: %w", err)
+	}
+	if !maxPosition.Valid {
+		return 0, nil
+	}
+	return int(maxPosition.Int64) + 1, nil
+}
+
+// renumberQueue rewrites the active entries to 0..n-1 in their current order.
+//
+// The queue is tiny and single-user, so a simple read-then-update loop in the
+// caller's transaction is preferable to a dialect-specific window function: it
+// cannot leave gaps or duplicate positions behind.
+func (s *SQLStore) renumberQueue(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, s.dialect.Query(
+		"SELECT id FROM queue_entries WHERE consumed_at IS NULL ORDER BY position, id"))
+	if err != nil {
+		return fmt.Errorf("read queue order: %w", err)
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return s.writeQueuePositions(ctx, tx, ids)
+}
+
+// writeQueuePositions assigns each id its slice index as its position. The
+// rows must already be in the desired order.
+func (s *SQLStore) writeQueuePositions(ctx context.Context, tx *sql.Tx, ids []string) error {
+	for position, id := range ids {
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(
+			"UPDATE queue_entries SET position = ? WHERE id = ?"), position, id); err != nil {
+			return fmt.Errorf("renumber queue entry: %w", err)
+		}
+	}
+	return nil
+}
+
+// CreateQueueEntry adds an item to the end of the queue.
+//
+// The operation runs in one transaction so the item lookup, the duplicate check
+// and the position renumbering see the same state. A consumed entry for the
+// same item is reactivated rather than duplicated: it keeps its id and added_at,
+// loses consumed_at and moves to the end.
+func (s *SQLStore) CreateQueueEntry(ctx context.Context, itemID string) (*model.QueueEntry, error) {
+	now := nowString()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var one int
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT 1 FROM media_items WHERE id = ? LIMIT 1"), itemID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up queue item: %w", err)
+	}
+
+	var entryID string
+	var consumed sql.NullString
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT id, consumed_at FROM queue_entries WHERE item_id = ?"), itemID).
+		Scan(&entryID, &consumed)
+	switch {
+	case err == nil:
+		if !consumed.Valid {
+			return nil, fmt.Errorf("queue item %q: %w", itemID, store.ErrDuplicate)
+		}
+		position, err := s.nextQueuePosition(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(`
+			UPDATE queue_entries SET consumed_at = NULL, position = ?, updated_at = ?
+			WHERE id = ?`), position, now, entryID); err != nil {
+			return nil, fmt.Errorf("reactivate queue entry: %w", err)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		position, err := s.nextQueuePosition(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		entryID = uuid.NewString()
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(`
+			INSERT INTO queue_entries (id, item_id, position, consumed_at, added_at, updated_at)
+			VALUES (?, ?, ?, NULL, ?, ?)`), entryID, itemID, position, now, now); err != nil {
+			return nil, fmt.Errorf("insert queue entry: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("look up queue entry: %w", err)
+	}
+
+	if err := s.renumberQueue(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetQueueEntry(ctx, entryID)
+}
+
+// GetQueueEntry returns one entry together with its item.
+func (s *SQLStore) GetQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error) {
+	row := s.db.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT "+queueEntryColumns+" FROM queue_entries WHERE id = ?"), id)
+	entry, err := scanQueueEntry(row)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.loadItemsByIDs(ctx, []string{entry.ItemID})
+	if err != nil {
+		return nil, err
+	}
+	entry.Item = items[entry.ItemID]
+	return entry, nil
+}
+
+// ListQueueEntries returns the active entries in playing order, optionally
+// followed by the consumed history, most recently consumed first.
+func (s *SQLStore) ListQueueEntries(ctx context.Context, includeConsumed bool) ([]model.QueueEntry, error) {
+	entries := []model.QueueEntry{}
+
+	active, err := s.queryQueueEntries(ctx,
+		"SELECT "+queueEntryColumns+" FROM queue_entries WHERE consumed_at IS NULL ORDER BY position, id")
+	if err != nil {
+		return nil, err
+	}
+	entries = append(entries, active...)
+
+	if includeConsumed {
+		consumed, err := s.queryQueueEntries(ctx,
+			"SELECT "+queueEntryColumns+" FROM queue_entries WHERE consumed_at IS NOT NULL ORDER BY consumed_at DESC, id")
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, consumed...)
+	}
+
+	if err := s.attachQueueItems(ctx, entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// DeleteQueueEntry removes an entry, active or consumed, and renumbers the
+// remaining active entries.
+func (s *SQLStore) DeleteQueueEntry(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, s.dialect.Query(
+		"DELETE FROM queue_entries WHERE id = ?"), id)
+	if err != nil {
+		return false, fmt.Errorf("delete queue entry: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if err := s.renumberQueue(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ConsumeQueueEntry marks an entry as consumed, then renumbers the entries that
+// are still active so no position gap appears. Consuming an entry that is
+// already consumed is a no-op that returns the entry unchanged.
+func (s *SQLStore) ConsumeQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var consumed sql.NullString
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT consumed_at FROM queue_entries WHERE id = ?"), id).Scan(&consumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up queue entry: %w", err)
+	}
+
+	if !consumed.Valid {
+		now := nowString()
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(
+			"UPDATE queue_entries SET consumed_at = ?, updated_at = ? WHERE id = ?"),
+			now, now, id); err != nil {
+			return nil, fmt.Errorf("consume queue entry: %w", err)
+		}
+		if err := s.renumberQueue(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetQueueEntry(ctx, id)
+}
+
+// RestoreQueueEntry clears the consumed timestamp and appends the entry to the
+// end of the active queue. Restoring an entry that is already active is a no-op.
+func (s *SQLStore) RestoreQueueEntry(ctx context.Context, id string) (*model.QueueEntry, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var consumed sql.NullString
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT consumed_at FROM queue_entries WHERE id = ?"), id).Scan(&consumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up queue entry: %w", err)
+	}
+
+	if consumed.Valid {
+		position, err := s.nextQueuePosition(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		now := nowString()
+		if _, err := tx.ExecContext(ctx, s.dialect.Query(`
+			UPDATE queue_entries SET consumed_at = NULL, position = ?, updated_at = ?
+			WHERE id = ?`), position, now, id); err != nil {
+			return nil, fmt.Errorf("restore queue entry: %w", err)
+		}
+		if err := s.renumberQueue(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetQueueEntry(ctx, id)
+}
+
+// ReorderQueueEntry moves an active entry to position among the active entries,
+// clamping the target to the ends of the queue, and renumbers the rest.
+//
+// A consumed entry cannot be reordered: it is history, not part of the playing
+// order. That is a caller error rather than a missing row, so it is rejected
+// with a plain error the API can map to a validation response.
+func (s *SQLStore) ReorderQueueEntry(ctx context.Context, id string, position int) (*model.QueueEntry, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var consumed sql.NullString
+	err = tx.QueryRowContext(ctx, s.dialect.Query(
+		"SELECT consumed_at FROM queue_entries WHERE id = ?"), id).Scan(&consumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up queue entry: %w", err)
+	}
+	if consumed.Valid {
+		return nil, fmt.Errorf("reorder queue entry %q: entry is consumed", id)
+	}
+
+	rows, err := tx.QueryContext(ctx, s.dialect.Query(
+		"SELECT id FROM queue_entries WHERE consumed_at IS NULL ORDER BY position, id"))
+	if err != nil {
+		return nil, fmt.Errorf("read queue order: %w", err)
+	}
+	ids := []string{}
+	current := -1
+	for rows.Next() {
+		var activeID string
+		if err := rows.Scan(&activeID); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if activeID == id {
+			current = len(ids)
+		}
+		ids = append(ids, activeID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if current < 0 {
+		return nil, store.ErrNotFound
+	}
+
+	if position < 0 {
+		position = 0
+	}
+	if position > len(ids)-1 {
+		position = len(ids) - 1
+	}
+
+	// Pull the entry out and splice it back in at the clamped position.
+	ids = append(ids[:current], ids[current+1:]...)
+	ids = append(ids, "")
+	copy(ids[position+1:], ids[position:])
+	ids[position] = id
+
+	if err := s.writeQueuePositions(ctx, tx, ids); err != nil {
+		return nil, err
+	}
+	// Renumbering changes no row count, so the change token needs this stamp.
+	if _, err := tx.ExecContext(ctx, s.dialect.Query(
+		"UPDATE queue_entries SET updated_at = ? WHERE id = ?"), nowString(), id); err != nil {
+		return nil, fmt.Errorf("touch reordered queue entry: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetQueueEntry(ctx, id)
 }

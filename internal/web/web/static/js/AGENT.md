@@ -6,7 +6,9 @@ Vanilla JavaScript for the UI (no build step).
   (`me`, `listItems`, `getItem`, `createItem`, `replaceItem`, `patchItem`,
   `deleteItem`, `itemTagSuggestions`, `tagSuggestions`, `listTags`, `createTag`,
   `renameTag`, `deleteTag`, `fetchMetadata`, `listFeeds`, `createFeed`,
-  `updateFeed`, `deleteFeed`, `refreshFeed`, `stats`, `changes`). It prefixes every
+  `updateFeed`, `deleteFeed`, `refreshFeed`, `listQueue`, `createQueueEntry`,
+  `nextQueueEntry`, `reorderQueueEntry`, `deleteQueueEntry`, `restoreQueueEntry`,
+  `stats`, `changes`). It prefixes every
   call with the configured API base/UI base path and attaches `Authorization:
   Bearer <token>` from `localStorage` (`medialink-token`). Every result also
   carries `changeToken`, the `X-Change-Token` header a successful mutation reports
@@ -118,6 +120,24 @@ Vanilla JavaScript for the UI (no build step).
   When there are two or more suggestions, a muted "Based on N similar items"
   note trails the chips, so the tags lead and their provenance follows. A lone
   suggestion shows no note — there is nothing to compare it against.
+- The **queue page** (`/queue`) shows the active queue's head as one large
+  player card and the rest under "Up next". A `metadata.embed_url` is embedded
+  in a 16:9 iframe only when it parses as an `http:`/`https:` URL — the value
+  comes from a scraped page, so a `javascript:` or `data:` URL must never reach
+  `src` — and anything else falls back to the thumbnail. Every server value
+  goes through `esc()`.
+  "Next" consumes the head; "Up next" rows carry move-up/move-down (disabled at
+  the ends) and remove; the "Consumed" section lists the history with Restore
+  (which puts it back at the end) and is hidden when empty. Every mutation
+  re-fetches the queue and adopts the response's change token, so the API stays
+  the source of truth for order and membership.
+- **Add to queue** is one document-level delegate over `[data-queue-add]`: the
+  card button reads "Queue", the detail button "Add to queue", and both settle
+  to "Queued". A 409 ("already queued") settles the button instead of showing
+  an error; a failure restores the label. The button is disabled before the
+  request goes out, so a double-click cannot send two.
+- `/queue` is in the cross-tab refresh scope (`visibleScope` returns
+  `{queue:true}`), so a queue change in another tab re-renders the page.
 - `htmx.min.js` — vendored minified htmx (loaded by `layout.html`).
 
 - The **feeds** page (`/feeds`) lists subscriptions with the title (or URL), the

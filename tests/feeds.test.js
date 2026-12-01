@@ -54,6 +54,7 @@ function boot() {
   var w = dom.window;
   var deleted = [];
   var refreshed = [];
+  var refreshPlan = [];
   w.MediaLink = { UIBase: "", MetaFetch: false };
   w.MediaLinkToken = function () { return ""; };
   w.MediaLinkAPI = {
@@ -74,6 +75,11 @@ function boot() {
     },
     refreshFeed: function (id) {
       refreshed.push(id);
+      // Tests queue a one-off response to exercise failures; the default is a
+      // successful poll that created three items.
+      if (refreshPlan.length) {
+        return Promise.resolve(refreshPlan.shift());
+      }
       return Promise.resolve({ ok: true, data: { created: 3 } });
     },
     stats: function () {
@@ -82,7 +88,12 @@ function boot() {
   };
   w.eval(APP_JS);
   w.document.dispatchEvent(new w.Event("DOMContentLoaded"));
-  return { window: w, deleted: deleted, refreshed: refreshed };
+  return {
+    window: w,
+    deleted: deleted,
+    refreshed: refreshed,
+    failRefresh: function (res) { refreshPlan.push(res); }
+  };
 }
 
 function flush() {
@@ -149,6 +160,40 @@ function click(w, el) {
     "the refresh toast counts the new items"
   );
   console.log("  ok - refresh calls refreshFeed with the right id and toasts the count");
+
+  // --- a disabled poller is explained, and the config fix is named ---
+  env.failRefresh({
+    ok: false, status: 503, data: {
+      type: "https://httpstatuses.io/503", title: "Feed poller unavailable",
+      status: 503, detail: "The feed poller is not enabled"
+    }
+  });
+  click(w, body.querySelector('[data-action="refresh"]'));
+  await flush();
+  await flush();
+  assert.strictEqual(
+    w.document.getElementById("toast-container").lastElementChild.textContent,
+    "The feed poller is not enabled. Set MEDIALINK_FEED_ENABLED=true and restart the server.",
+    "a 503 refresh explains the disabled poller and names the env var"
+  );
+  assert.deepStrictEqual(env.refreshed, ["feed-2", "feed-2"], "the failed refresh targeted the row");
+  console.log("  ok - a disabled poller is explained and MEDIALINK_FEED_ENABLED is named");
+
+  // --- any other failure shows the server's problem detail ---
+  env.failRefresh({
+    ok: false, status: 404, data: {
+      title: "Not found", status: 404, detail: "The requested feed does not exist"
+    }
+  });
+  click(w, body.querySelector('[data-action="refresh"]'));
+  await flush();
+  await flush();
+  assert.strictEqual(
+    w.document.getElementById("toast-container").lastElementChild.textContent,
+    "The requested feed does not exist",
+    "a server detail is shown for a non-503 failure"
+  );
+  console.log("  ok - a non-503 failure shows the server's problem detail");
 
   console.log("done.");
 })().catch(function (err) {

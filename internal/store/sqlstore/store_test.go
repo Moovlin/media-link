@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,17 +17,12 @@ import (
 	"github.com/media-link/media-link/migrations"
 )
 
-// syncStoreTempDir returns a scratch directory for a test database. It is
-// defined here rather than shared so this file stands on its own and does not
-// depend on a helper defined in another test file.
+// syncStoreTempDir returns a scratch directory for a test database under
+// /tmp/media-link, the project-wide location for scratch files (see the root
+// AGENT.md and tempdir_test.go).
 func syncStoreTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "sqlstore-test-")
-	if err != nil {
-		t.Fatalf("create temp dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return tempDir(t)
 }
 
 // newSyncStore opens a temp SQLite database with every embedded migration
@@ -180,7 +174,7 @@ func TestChangeTokenOnEmptyDatabase(t *testing.T) {
 	st := newSyncStore(t)
 	// Both tables empty: a deterministic value, not the zero-string that would
 	// make every "did it change" comparison ambiguous.
-	if got, want := readToken(t, st), "i:0:|t:0:"; got != want {
+	if got, want := readToken(t, st), "i:0:|t:0:|q:0:"; got != want {
 		t.Fatalf("empty token = %q, want %q", got, want)
 	}
 }
@@ -1306,4 +1300,518 @@ func TestDeleteFeed(t *testing.T) {
 	if err != nil || removed {
 		t.Fatalf("delete missing feed: removed=%v err=%v, want false, nil", removed, err)
 	}
+}
+
+// queueItem creates an item for a queue test and returns it.
+func queueItem(t *testing.T, st *sqlstore.SQLStore, title string, tags []string) *model.Item {
+	t.Helper()
+	item := &model.Item{
+		Title:     title,
+		URL:       "https://example.com/" + title,
+		MediaType: "article",
+		Tags:      tags,
+	}
+	if err := st.CreateItem(context.Background(), item); err != nil {
+		t.Fatalf("create item %q: %v", title, err)
+	}
+	return item
+}
+
+// TestQueueEntriesMigrationObjectsExist pins the objects migration 0005
+// creates: the table, the unique item index and the position index.
+func TestQueueEntriesMigrationObjectsExist(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(tempDir(t), "queue-migration.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	if err := store.Migrate(context.Background(), db, store.SQLite, nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	for _, tc := range []struct {
+		kind string
+		name string
+		// tbl is only meaningful for indexes; empty for tables.
+		tbl string
+	}{
+		{"table", "queue_entries", ""},
+		{"index", "idx_queue_entries_item", "queue_entries"},
+		{"index", "idx_queue_entries_position", "queue_entries"},
+	} {
+		query := "SELECT name FROM sqlite_master WHERE type = ? AND name = ?"
+		args := []any{tc.kind, tc.name}
+		if tc.tbl != "" {
+			query += " AND tbl_name = ?"
+			args = append(args, tc.tbl)
+		}
+		var name string
+		err := db.QueryRow(query, args...).Scan(&name)
+		if err != nil && err != sql.ErrNoRows {
+			t.Fatalf("look up %s %q: %v", tc.kind, tc.name, err)
+		}
+		if err == sql.ErrNoRows {
+			t.Fatalf("%s %q is missing", tc.kind, tc.name)
+		}
+	}
+}
+
+// TestCreateQueueEntryAppendsToEnd covers the happy path: each new entry goes
+// after the previous one, carries its item and tags, and reports its position.
+func TestCreateQueueEntryAppendsToEnd(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := queueItem(t, st, "first", []string{"sci-fi"})
+	second := queueItem(t, st, "second", nil)
+
+	firstEntry, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("create first queue entry: %v", err)
+	}
+	if firstEntry.Position != 0 {
+		t.Fatalf("first position = %d, want 0", firstEntry.Position)
+	}
+	if firstEntry.ConsumedAt != nil {
+		t.Fatalf("new entry consumed_at = %v, want nil", firstEntry.ConsumedAt)
+	}
+	if firstEntry.AddedAt == "" || firstEntry.UpdatedAt == "" {
+		t.Fatalf("timestamps empty: added=%q updated=%q", firstEntry.AddedAt, firstEntry.UpdatedAt)
+	}
+	if firstEntry.Item == nil || firstEntry.Item.ID != first.ID {
+		t.Fatalf("entry item = %+v, want item %q", firstEntry.Item, first.ID)
+	}
+	if len(firstEntry.Item.Tags) != 1 || firstEntry.Item.Tags[0] != "sci-fi" {
+		t.Fatalf("entry item tags = %v, want [sci-fi]", firstEntry.Item.Tags)
+	}
+
+	secondEntry, err := st.CreateQueueEntry(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("create second queue entry: %v", err)
+	}
+	if secondEntry.Position != 1 {
+		t.Fatalf("second position = %d, want 1", secondEntry.Position)
+	}
+
+	entries, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list queue: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(entries))
+	}
+	if entries[0].ID != firstEntry.ID || entries[0].Position != 0 {
+		t.Fatalf("entries[0] = %+v, want first entry at position 0", entries[0])
+	}
+	if entries[1].ID != secondEntry.ID || entries[1].Position != 1 {
+		t.Fatalf("entries[1] = %+v, want second entry at position 1", entries[1])
+	}
+	if entries[1].Item == nil || entries[1].Item.Title != "second" {
+		t.Fatalf("entries[1].Item = %+v, want the second item", entries[1].Item)
+	}
+}
+
+// TestCreateQueueEntryDuplicateActive is the conflict case: an item that is
+// already waiting in the queue must not get a second row.
+func TestCreateQueueEntryDuplicateActive(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	item := queueItem(t, st, "only", nil)
+	if _, err := st.CreateQueueEntry(ctx, item.ID); err != nil {
+		t.Fatalf("create queue entry: %v", err)
+	}
+	if _, err := st.CreateQueueEntry(ctx, item.ID); !errors.Is(err, store.ErrDuplicate) {
+		t.Fatalf("duplicate create = %v, want store.ErrDuplicate", err)
+	}
+}
+
+func TestCreateQueueEntryUnknownItem(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	if _, err := st.CreateQueueEntry(ctx, "does-not-exist"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("create for unknown item = %v, want store.ErrNotFound", err)
+	}
+}
+
+// TestCreateQueueEntryReactivatesConsumed pins one-row-per-item: re-queueing a
+// consumed item reuses its entry, clears consumed_at and moves it to the end.
+func TestCreateQueueEntryReactivatesConsumed(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := queueItem(t, st, "first", nil)
+	second := queueItem(t, st, "second", nil)
+
+	firstEntry, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("create first entry: %v", err)
+	}
+	if _, err := st.CreateQueueEntry(ctx, second.ID); err != nil {
+		t.Fatalf("create second entry: %v", err)
+	}
+	if _, err := st.ConsumeQueueEntry(ctx, firstEntry.ID); err != nil {
+		t.Fatalf("consume first entry: %v", err)
+	}
+
+	again, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("re-queue first item: %v", err)
+	}
+	if again.ID != firstEntry.ID {
+		t.Fatalf("re-queued entry id = %q, want the original %q", again.ID, firstEntry.ID)
+	}
+	if again.ConsumedAt != nil {
+		t.Fatalf("reactivated entry consumed_at = %v, want nil", again.ConsumedAt)
+	}
+
+	all, err := st.ListQueueEntries(ctx, true)
+	if err != nil {
+		t.Fatalf("list queue: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("entries = %d, want 2 (one row per item)", len(all))
+	}
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active queue: %v", err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("active entries = %d, want 2", len(active))
+	}
+	if active[0].ItemID != second.ID || active[0].Position != 0 {
+		t.Fatalf("active[0] = %+v, want the second item at position 0", active[0])
+	}
+	if active[1].ID != again.ID || active[1].Position != 1 {
+		t.Fatalf("active[1] = %+v, want the re-queued entry at the end", active[1])
+	}
+}
+
+// TestListQueueEntriesActiveThenConsumed checks the ordering contract: active
+// entries by position, then history most recently consumed first.
+func TestListQueueEntriesActiveThenConsumed(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	items := []*model.Item{
+		queueItem(t, st, "a", nil),
+		queueItem(t, st, "b", nil),
+		queueItem(t, st, "c", nil),
+		queueItem(t, st, "d", nil),
+	}
+	entries := make([]*model.QueueEntry, len(items))
+	for i, item := range items {
+		entry, err := st.CreateQueueEntry(ctx, item.ID)
+		if err != nil {
+			t.Fatalf("create entry %d: %v", i, err)
+		}
+		entries[i] = entry
+	}
+
+	if _, err := st.ConsumeQueueEntry(ctx, entries[0].ID); err != nil {
+		t.Fatalf("consume a: %v", err)
+	}
+	time.Sleep(time.Millisecond)
+	if _, err := st.ConsumeQueueEntry(ctx, entries[1].ID); err != nil {
+		t.Fatalf("consume b: %v", err)
+	}
+
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(active) != 2 || active[0].ItemID != items[2].ID || active[1].ItemID != items[3].ID {
+		t.Fatalf("active queue = %+v, want c then d", active)
+	}
+	for i, entry := range active {
+		if entry.Position != i {
+			t.Fatalf("active[%d].Position = %d, want %d", i, entry.Position, i)
+		}
+		if entry.ConsumedAt != nil {
+			t.Fatalf("active[%d].ConsumedAt = %v, want nil", i, entry.ConsumedAt)
+		}
+	}
+
+	all, err := st.ListQueueEntries(ctx, true)
+	if err != nil {
+		t.Fatalf("list with consumed: %v", err)
+	}
+	if len(all) != 4 {
+		t.Fatalf("entries = %d, want 4", len(all))
+	}
+	if all[0].ItemID != items[2].ID || all[1].ItemID != items[3].ID {
+		t.Fatalf("consumed list does not start with the active entries: %+v", all)
+	}
+	if all[2].ItemID != items[1].ID || all[3].ItemID != items[0].ID {
+		t.Fatalf("consumed history order = %q, %q; want b then a", all[2].ItemID, all[3].ItemID)
+	}
+	if all[2].ConsumedAt == nil || all[3].ConsumedAt == nil {
+		t.Fatal("consumed entries are missing consumed_at")
+	}
+}
+
+// TestConsumeQueueEntryRenumbers checks that consuming leaves no position gap.
+func TestConsumeQueueEntryRenumbers(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	items := []*model.Item{
+		queueItem(t, st, "a", nil),
+		queueItem(t, st, "b", nil),
+		queueItem(t, st, "c", nil),
+	}
+	entries := make([]*model.QueueEntry, len(items))
+	for i, item := range items {
+		entry, err := st.CreateQueueEntry(ctx, item.ID)
+		if err != nil {
+			t.Fatalf("create entry %d: %v", i, err)
+		}
+		entries[i] = entry
+	}
+
+	consumed, err := st.ConsumeQueueEntry(ctx, entries[1].ID)
+	if err != nil {
+		t.Fatalf("consume middle entry: %v", err)
+	}
+	if consumed.ConsumedAt == nil {
+		t.Fatal("consumed entry has no consumed_at")
+	}
+
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(active) != 2 {
+		t.Fatalf("active entries = %d, want 2", len(active))
+	}
+	if active[0].ID != entries[0].ID || active[0].Position != 0 {
+		t.Fatalf("active[0] = %+v, want a at position 0", active[0])
+	}
+	if active[1].ID != entries[2].ID || active[1].Position != 1 {
+		t.Fatalf("active[1] = %+v, want c at position 1", active[1])
+	}
+}
+
+// TestRestoreQueueEntryAppendsToEnd checks that history re-enters at the back.
+func TestRestoreQueueEntryAppendsToEnd(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	items := []*model.Item{
+		queueItem(t, st, "a", nil),
+		queueItem(t, st, "b", nil),
+		queueItem(t, st, "c", nil),
+	}
+	entries := make([]*model.QueueEntry, len(items))
+	for i, item := range items {
+		entry, err := st.CreateQueueEntry(ctx, item.ID)
+		if err != nil {
+			t.Fatalf("create entry %d: %v", i, err)
+		}
+		entries[i] = entry
+	}
+
+	if _, err := st.ConsumeQueueEntry(ctx, entries[1].ID); err != nil {
+		t.Fatalf("consume b: %v", err)
+	}
+	restored, err := st.RestoreQueueEntry(ctx, entries[1].ID)
+	if err != nil {
+		t.Fatalf("restore b: %v", err)
+	}
+	if restored.ConsumedAt != nil {
+		t.Fatalf("restored entry consumed_at = %v, want nil", restored.ConsumedAt)
+	}
+
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(active) != 3 {
+		t.Fatalf("active entries = %d, want 3", len(active))
+	}
+	want := []string{items[0].ID, items[2].ID, items[1].ID}
+	for i, entry := range active {
+		if entry.ItemID != want[i] {
+			t.Fatalf("active[%d].ItemID = %q, want %q", i, entry.ItemID, want[i])
+		}
+		if entry.Position != i {
+			t.Fatalf("active[%d].Position = %d, want %d", i, entry.Position, i)
+		}
+	}
+}
+
+func TestReorderQueueEntry(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	items := []*model.Item{
+		queueItem(t, st, "a", nil),
+		queueItem(t, st, "b", nil),
+		queueItem(t, st, "c", nil),
+	}
+	entries := make([]*model.QueueEntry, len(items))
+	for i, item := range items {
+		entry, err := st.CreateQueueEntry(ctx, item.ID)
+		if err != nil {
+			t.Fatalf("create entry %d: %v", i, err)
+		}
+		entries[i] = entry
+	}
+
+	assertOrder := func(want []*model.Item) {
+		t.Helper()
+		active, err := st.ListQueueEntries(ctx, false)
+		if err != nil {
+			t.Fatalf("list active: %v", err)
+		}
+		if len(active) != len(want) {
+			t.Fatalf("active entries = %d, want %d", len(active), len(want))
+		}
+		for i, entry := range active {
+			if entry.ItemID != want[i].ID {
+				t.Fatalf("active[%d].ItemID = %q, want %q", i, entry.ItemID, want[i].ID)
+			}
+			if entry.Position != i {
+				t.Fatalf("active[%d].Position = %d, want %d", i, entry.Position, i)
+			}
+		}
+	}
+
+	moved, err := st.ReorderQueueEntry(ctx, entries[2].ID, 0)
+	if err != nil {
+		t.Fatalf("reorder c to front: %v", err)
+	}
+	if moved.Position != 0 {
+		t.Fatalf("moved position = %d, want 0", moved.Position)
+	}
+	assertOrder([]*model.Item{items[2], items[0], items[1]})
+
+	// Beyond the end clamps to the last slot.
+	moved, err = st.ReorderQueueEntry(ctx, entries[2].ID, 99)
+	if err != nil {
+		t.Fatalf("reorder c past the end: %v", err)
+	}
+	if moved.Position != 2 {
+		t.Fatalf("clamped position = %d, want 2", moved.Position)
+	}
+	assertOrder([]*model.Item{items[0], items[1], items[2]})
+
+	// A negative position clamps to the front.
+	moved, err = st.ReorderQueueEntry(ctx, entries[2].ID, -5)
+	if err != nil {
+		t.Fatalf("reorder c to a negative position: %v", err)
+	}
+	if moved.Position != 0 {
+		t.Fatalf("clamped position = %d, want 0", moved.Position)
+	}
+	assertOrder([]*model.Item{items[2], items[0], items[1]})
+}
+
+// TestReorderConsumedQueueEntryFails checks that history cannot be moved into
+// the playing order: that is a caller error, not a missing row.
+func TestReorderConsumedQueueEntryFails(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := queueItem(t, st, "a", nil)
+	queueItem(t, st, "b", nil)
+	entry, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("create entry: %v", err)
+	}
+	if _, err := st.ConsumeQueueEntry(ctx, entry.ID); err != nil {
+		t.Fatalf("consume entry: %v", err)
+	}
+
+	_, err = st.ReorderQueueEntry(ctx, entry.ID, 0)
+	if err == nil {
+		t.Fatal("reordering a consumed entry succeeded, want a validation error")
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("reordering a consumed entry = %v, want a non-ErrNotFound error", err)
+	}
+}
+
+func TestDeleteQueueEntry(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := queueItem(t, st, "a", nil)
+	second := queueItem(t, st, "b", nil)
+	firstEntry, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("create first entry: %v", err)
+	}
+	if _, err := st.CreateQueueEntry(ctx, second.ID); err != nil {
+		t.Fatalf("create second entry: %v", err)
+	}
+
+	removed, err := st.DeleteQueueEntry(ctx, firstEntry.ID)
+	if err != nil || !removed {
+		t.Fatalf("delete entry: removed=%v err=%v, want true, nil", removed, err)
+	}
+	if _, err := st.GetQueueEntry(ctx, firstEntry.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetQueueEntry after delete = %v, want store.ErrNotFound", err)
+	}
+
+	active, err := st.ListQueueEntries(ctx, false)
+	if err != nil {
+		t.Fatalf("list active: %v", err)
+	}
+	if len(active) != 1 || active[0].ItemID != second.ID || active[0].Position != 0 {
+		t.Fatalf("remaining queue = %+v, want the second item renumbered to 0", active)
+	}
+
+	removed, err = st.DeleteQueueEntry(ctx, "missing")
+	if err != nil || removed {
+		t.Fatalf("delete missing entry: removed=%v err=%v, want false, nil", removed, err)
+	}
+}
+
+// TestQueueChangeTokenMoves is the cross-tab contract for the queue: every
+// queue write a reader could notice must move the token.
+func TestQueueChangeTokenMoves(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	first := queueItem(t, st, "a", nil)
+	second := queueItem(t, st, "b", nil)
+
+	current := readToken(t, st)
+
+	entry, err := st.CreateQueueEntry(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("create entry: %v", err)
+	}
+	current = assertMoved(t, st, current, "CreateQueueEntry")
+
+	time.Sleep(time.Millisecond)
+	if _, err := st.ConsumeQueueEntry(ctx, entry.ID); err != nil {
+		t.Fatalf("consume entry: %v", err)
+	}
+	current = assertMoved(t, st, current, "ConsumeQueueEntry")
+
+	time.Sleep(time.Millisecond)
+	if _, err := st.RestoreQueueEntry(ctx, entry.ID); err != nil {
+		t.Fatalf("restore entry: %v", err)
+	}
+	current = assertMoved(t, st, current, "RestoreQueueEntry")
+
+	time.Sleep(time.Millisecond)
+	if _, err := st.CreateQueueEntry(ctx, second.ID); err != nil {
+		t.Fatalf("create second entry: %v", err)
+	}
+	current = assertMoved(t, st, current, "CreateQueueEntry (second)")
+
+	time.Sleep(time.Millisecond)
+	if _, err := st.ReorderQueueEntry(ctx, entry.ID, 1); err != nil {
+		t.Fatalf("reorder entry: %v", err)
+	}
+	current = assertMoved(t, st, current, "ReorderQueueEntry")
+
+	if _, err := st.DeleteQueueEntry(ctx, entry.ID); err != nil {
+		t.Fatalf("delete entry: %v", err)
+	}
+	assertMoved(t, st, current, "DeleteQueueEntry")
 }

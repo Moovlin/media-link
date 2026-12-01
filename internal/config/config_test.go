@@ -531,3 +531,29 @@ func TestFeedDisabledSkipsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueMarkDoneDefaultsOff(t *testing.T) {
+	clearPGEnv(t)
+	t.Setenv("MEDIALINK_QUEUE_MARK_DONE", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.QueueMarkDone {
+		t.Fatal("QueueMarkDone should default to false")
+	}
+}
+
+func TestQueueMarkDoneEnabled(t *testing.T) {
+	clearPGEnv(t)
+	t.Setenv("MEDIALINK_QUEUE_MARK_DONE", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.QueueMarkDone {
+		t.Fatal("QueueMarkDone should be true when MEDIALINK_QUEUE_MARK_DONE=true")
+	}
+}

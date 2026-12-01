@@ -26,6 +26,12 @@
      PATCH  /feeds/{id}
      DELETE /feeds/{id}
      POST   /feeds/{id}/refresh
+     GET    /queue?include_consumed=true
+     POST   /queue
+     POST   /queue/next
+     PATCH  /queue/{id}
+     DELETE /queue/{id}
+     POST   /queue/{id}/restore
      POST   /metadata/fetch
      GET    /stats
      GET    /changes */
@@ -171,6 +177,27 @@
     },
     refreshFeed: function (id) {
       return request("/feeds/" + encodeURIComponent(id) + "/refresh", { method: "POST" });
+    },
+    // The watch queue. listQueue asks for the consumed entries only when the
+    // caller wants the history; without the flag the server returns the active
+    // entries in playing order.
+    listQueue: function (includeConsumed) {
+      return request("/queue" + (includeConsumed ? "?include_consumed=true" : ""));
+    },
+    createQueueEntry: function (itemId) {
+      return request("/queue", { method: "POST", body: { item_id: itemId } });
+    },
+    nextQueueEntry: function () {
+      return request("/queue/next", { method: "POST" });
+    },
+    reorderQueueEntry: function (id, position) {
+      return request("/queue/" + encodeURIComponent(id), { method: "PATCH", body: { position: position } });
+    },
+    deleteQueueEntry: function (id) {
+      return request("/queue/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    restoreQueueEntry: function (id) {
+      return request("/queue/" + encodeURIComponent(id) + "/restore", { method: "POST" });
     },
     fetchMetadata: function (body) {
       return request("/metadata/fetch", { method: "POST", body: body });

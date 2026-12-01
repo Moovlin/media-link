@@ -161,6 +161,21 @@ type FeedItem struct {
 	FetchedAt string `json:"fetched_at"`
 }
 
+// QueueEntry is one item in the watch queue.
+//
+// Position is the rank among the active entries: 0 is the next one to play.
+// A consumed entry keeps its row but carries a consumed_at timestamp, so the
+// queue doubles as a history of what was already worked through.
+type QueueEntry struct {
+	ID         string  `json:"id"`
+	ItemID     string  `json:"item_id"`
+	Position   int     `json:"position"`
+	ConsumedAt *string `json:"consumed_at"`
+	AddedAt    string  `json:"added_at"`
+	UpdatedAt  string  `json:"updated_at"`
+	Item       *Item   `json:"item,omitempty"`
+}
+
 // MediaTypesWithoutURL are categories whose items don't require a link.
 var MediaTypesWithoutURL = []string{"book", "movie", "tv_show"}
 

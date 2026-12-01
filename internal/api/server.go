@@ -84,6 +84,14 @@ func New(
 	protected.HandleFunc("PATCH /api/v1/feeds/{id}", h.UpdateFeed)
 	protected.HandleFunc("DELETE /api/v1/feeds/{id}", h.DeleteFeed)
 	protected.HandleFunc("POST /api/v1/feeds/{id}/refresh", h.RefreshFeed)
+	protected.HandleFunc("GET /api/v1/queue", h.ListQueue)
+	protected.HandleFunc("POST /api/v1/queue", h.CreateQueueEntry)
+	// "next" is a fixed segment, so it wins over the {id} patterns; it consumes
+	// the head of the queue rather than reading it.
+	protected.HandleFunc("POST /api/v1/queue/next", h.NextQueueEntry)
+	protected.HandleFunc("PATCH /api/v1/queue/{id}", h.ReorderQueueEntry)
+	protected.HandleFunc("DELETE /api/v1/queue/{id}", h.DeleteQueueEntry)
+	protected.HandleFunc("POST /api/v1/queue/{id}/restore", h.RestoreQueueEntry)
 	protected.HandleFunc("GET /api/v1/me", h.Me)
 	// Polled by every open tab so a write in one of them refreshes the others.
 	// It is a GET, so the CSRF guard on this mux does not apply to it.

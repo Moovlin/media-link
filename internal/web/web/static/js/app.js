@@ -74,6 +74,12 @@
   // current values from here, the way the tag dialog reads tagsList, so no
   // second request is needed to open it.
   var feedsList = [];
+  // The queue as last rendered: active entries in playing order (position 0 is
+  // the one in the player) and the consumed history, most recently consumed
+  // first. Reordering and restoring read their neighbours from here instead of
+  // asking the server for context they were just given.
+  var queueActive = [];
+  var queueConsumed = [];
   // Items currently rendered (list cards or detail view), keyed by id. Used
   // by the delete dialog to name the item being removed.
   var itemsById = {};
@@ -718,6 +724,21 @@
       else if (action === "edit") { openFeedModal(id); }
       else if (action === "delete") { handleFeedDelete(btn, id); }
     });
+    // The queue page's controls live in three containers (player, up next,
+    // history), so each binds the same delegated handler.
+    ["queue-player", "queue-list", "queue-history"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("click", handleQueueAction);
+    });
+    // "Add to queue" appears on item cards and on the item detail page, so one
+    // document-level delegate serves both. data-queue-add is deliberately
+    // distinct from data-queue-action, which the queue page's own controls use.
+    document.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-queue-add]") : null;
+      if (!btn) return;
+      e.preventDefault();
+      addItemToQueue(btn, btn.getAttribute("data-id"));
+    });
     document.getElementById("stats-view") && document
       .getElementById("stats-view").addEventListener("click", function (e) {
       var btn = e.target.closest ? e.target.closest("[data-action]") : null;
@@ -960,6 +981,7 @@
     if (path === "/tags") { renderTags(); return; }
     if (path === "/stats") { renderStats(); return; }
     if (path === "/inbox") { renderInbox(); return; }
+    if (path === "/queue") { renderQueue(); return; }
     if (path === "/feeds") { renderFeeds(); return; }
     var m = /^\/item\/([^/?#]+)$/.exec(path);
     if (m) { renderItem(m[1]); return; }
@@ -1580,6 +1602,9 @@
     // scope's picker refresh, or the card's checkboxes would be redrawn from
     // a stale item list.
     if (scope.inbox) renderInbox();
+    // The queue page is its own view, so a foreign change reloads it through
+    // its own renderer rather than the item list.
+    if (scope.queue) renderQueue();
     // Pass undefined, not false: a refresh is always a reset so pagination
     // starts over at page one. The flag only selects the diff path.
     if (scope.list || scope.tags) renderList(undefined, !!scope.external);
@@ -1649,6 +1674,7 @@
     if (path === "/tags") return { tags: true };
     if (path === "/stats") return { stats: true };
     if (path === "/inbox") return { inbox: true, tags: true };
+    if (path === "/queue") return { queue: true };
     var m = /^\/item\/([^/?#]+)$/.exec(path);
     if (m) return { item: m[1], list: true, types: true };
     return { list: true, types: true };
@@ -1845,6 +1871,7 @@
       (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : ""),
       item.description ? '<div class="description">' + esc(item.description) + "</div>" : "",
       '<div class="item-actions">' +
+      '<button class="btn btn-small" type="button" data-queue-add data-id="' + esc(item.id) + '">Queue</button>' +
       '<button class="btn btn-small" data-action="edit" data-id="' + esc(item.id) +
         '" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
       '<button class="btn btn-small" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
@@ -2042,6 +2069,7 @@
       // drawn twice: once as a read-only list and once as the picker.
       detailTagEditorHTML(item) +
       '<div class="item-actions">' +
+      '<button type="button" class="btn" data-queue-add data-id="' + esc(item.id) + '">Add to queue</button>' +
       '<button type="button" class="btn" data-action="edit" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
       (META_FETCH && item.url ? '<button type="button" class="btn" data-action="fetch" data-json="' + esc(JSON.stringify(item)) + '">Fetch metadata</button>' : "") +
       '<button type="button" class="btn danger" data-action="delete" data-id="' + esc(item.id) + '">Delete</button>' +
@@ -3006,7 +3034,21 @@
 
   function refreshFeedRow(id) {
     API.refreshFeed(id).then(function (res) {
-      if (!res.ok) { toast("Could not refresh feed.", "error"); return; }
+      if (!res.ok) {
+        // Explain the failure with the server's RFC 9457 problem body. This
+        // endpoint only answers 503 when the poller is off, so also name the
+        // config switch that turns it back on.
+        var body = res.data || {};
+        var detail = typeof body.detail === "string" ? body.detail : "";
+        var title = typeof body.title === "string" ? body.title : "";
+        var msg = detail || title || "Could not refresh feed.";
+        if (res.status === 503 && msg.indexOf("MEDIALINK_FEED_ENABLED") === -1) {
+          if (msg.charAt(msg.length - 1) !== ".") msg += ".";
+          msg += " Set MEDIALINK_FEED_ENABLED=true and restart the server.";
+        }
+        toast(msg, "error");
+        return;
+      }
       adoptMutationToken(res);
       var n = res.data && typeof res.data.created === "number" ? res.data.created : 0;
       if (n > 0) {
@@ -3064,6 +3106,379 @@
     el.hidden = false;
     var urlInput = document.getElementById("feed-url");
     if (urlInput) urlInput.focus();
+  }
+
+  // ---- queue ----
+  // The watch queue is an ordered list of items worked through one at a time.
+  // The entry at position 0 is the player: its media is embedded (a YouTube
+  // iframe when the item carries metadata.embed_url) and "Next" consumes it.
+  // Everything below position 0 waits in order, and consumed entries are kept
+  // in a history that can restore any of them.
+  //
+  // The API is the source of truth for order and membership: every mutation
+  // re-fetches the queue rather than splicing the local copy, so two tabs and
+  // the server cannot drift. The change token from the write is adopted so the
+  // cross-tab poller does not reload the page for our own edit.
+
+  // queueEmbedURL returns the item's embed URL only when it is an http(s)
+  // URL. The value comes from the server (and ultimately a scraped page), so a
+  // javascript: or data: URL must never reach an iframe src. An unusable value
+  // falls back to the thumbnail.
+  function queueEmbedURL(item) {
+    if (!item || !item.metadata) return "";
+    var raw = item.metadata.embed_url;
+    if (typeof raw !== "string" || !raw) return "";
+    var u;
+    try { u = new URL(raw); } catch (e) { return ""; }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    return raw;
+  }
+
+  // queueTypeLabel makes a stored media_type readable without adding a second
+  // vocabulary: the categories are stable snake_case identifiers.
+  function queueTypeLabel(type) {
+    return String(type || "").replace(/_/g, " ");
+  }
+
+  function queueTitle(entry) {
+    var item = entry && entry.item;
+    return item && item.title ? String(item.title) : "Untitled";
+  }
+
+  // queueProblem surfaces the server's RFC 9457 body. A failed queue call is
+  // the only thing that can explain itself, so the detail wins over the title
+  // and the caller's fallback is the last resort.
+  function queueProblem(res, fallback) {
+    var body = (res && res.data) || {};
+    var detail = typeof body.detail === "string" ? body.detail : "";
+    var title = typeof body.title === "string" ? body.title : "";
+    return detail || title || fallback;
+  }
+
+  function queueTagsHTML(item) {
+    var tags = item && Array.isArray(item.tags) ? item.tags : [];
+    if (!tags.length) return "";
+    return '<div class="row tags queue-tags">' + tags.map(function (t) {
+      return '<span class="chip">' + esc(t) + "</span>";
+    }).join("") + "</div>";
+  }
+
+  function queueEmptyPlayerHTML() {
+    return '<div class="queue-empty">' +
+      "<p><strong>Nothing in the queue.</strong></p>" +
+      '<p class="muted">Add items from your list to start working through them.</p>' +
+      '<a class="btn primary" href="' + esc(BASE + "/") + '">Browse items</a>' +
+      "</div>";
+  }
+
+  // renderQueuePlayer draws the head entry as one large card. A consumed or
+  // missing entry never reaches here: the player is the active queue's first
+  // element, or the empty state.
+  function renderQueuePlayer(entry) {
+    var el = document.getElementById("queue-player");
+    if (!el) return;
+    if (!entry) {
+      el.innerHTML = queueEmptyPlayerHTML();
+      return;
+    }
+    var item = entry.item;
+    if (!item) {
+      el.innerHTML = '<div class="queue-card queue-card-current">' +
+        '<div class="queue-card-body">' +
+          '<h2 class="queue-item-title">Item unavailable</h2>' +
+          '<p class="muted">This entry points at an item that no longer exists.</p>' +
+          '<div class="queue-actions">' +
+            '<button class="btn btn-small danger" type="button" data-queue-action="remove" data-id="' +
+              esc(entry.id) + '">Remove</button>' +
+          "</div>" +
+        "</div></div>";
+      return;
+    }
+    var title = queueTitle(entry);
+    var embed = queueEmbedURL(item);
+    var media = "";
+    if (embed) {
+      media = '<div class="queue-media">' +
+        '<iframe src="' + esc(embed) + '" title="' + esc(title) + '" loading="lazy" ' +
+        'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" ' +
+        "allowfullscreen></iframe></div>";
+    } else if (item.thumbnail_url) {
+      media = '<div class="queue-media"><img src="' + esc(item.thumbnail_url) + '" alt="" loading="lazy"></div>';
+    }
+    var typeBadge = item.media_type
+      ? '<span class="badge">' + esc(queueTypeLabel(item.media_type)) + "</span>"
+      : "";
+    var actions = '<div class="queue-actions">' +
+      '<button class="btn primary" type="button" data-queue-action="next" data-id="' +
+        esc(entry.id) + '">Next</button>';
+    if (item.url) {
+      actions += '<a class="btn" href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer">Open original</a>';
+    }
+    actions += '<button class="btn btn-small danger" type="button" data-queue-action="remove" data-id="' +
+      esc(entry.id) + '">Remove</button></div>';
+    el.innerHTML = '<div class="queue-card queue-card-current" data-queue-id="' + esc(entry.id) + '">' +
+      media +
+      '<div class="queue-card-body">' +
+        '<div class="queue-meta-row">' + typeBadge +
+          '<span class="muted queue-position">Next up</span></div>' +
+        '<h2 class="queue-item-title">' + esc(title) + "</h2>" +
+        (item.description ? '<p class="queue-description">' + esc(item.description) + "</p>" : "") +
+        queueTagsHTML(item) +
+        actions +
+      "</div></div>";
+  }
+
+  // renderQueueList draws the entries behind the player, in order. The move
+  // buttons are disabled at the ends so a click can never compute a position
+  // outside the queue.
+  function renderQueueList(entries) {
+    var el = document.getElementById("queue-list");
+    if (!el) return;
+    if (!entries.length) {
+      el.innerHTML = '<p class="empty">Nothing else queued.</p>';
+      return;
+    }
+    el.innerHTML = '<ul class="queue-list-items">' + entries.map(function (entry, i) {
+      var item = entry.item;
+      var title = item && item.title ? String(item.title) : "Item unavailable";
+      var type = item && item.media_type
+        ? '<span class="badge">' + esc(queueTypeLabel(item.media_type)) + "</span>"
+        : "";
+      var titleHTML = item && item.url
+        ? '<a href="' + esc(item.url) + '" target="_blank" rel="noopener noreferrer">' + esc(title) + "</a>"
+        : esc(title);
+      var isFirst = i === 0;
+      var isLast = i === entries.length - 1;
+      return '<li class="queue-row" data-queue-id="' + esc(entry.id) + '">' +
+        '<span class="queue-row-index" aria-hidden="true">' +
+          esc((typeof entry.position === "number" ? entry.position : 0) + 1) + "</span>" +
+        '<div class="queue-row-body">' +
+          '<div class="queue-row-title">' + titleHTML + "</div>" +
+          '<div class="queue-row-meta">' + type + "</div>" +
+        "</div>" +
+        '<div class="queue-row-actions">' +
+          '<button class="btn btn-small" type="button" data-queue-action="move-up" data-id="' +
+            esc(entry.id) + '" aria-label="Move up" title="Move up"' + (isFirst ? " disabled" : "") + ">\u2191</button>" +
+          '<button class="btn btn-small" type="button" data-queue-action="move-down" data-id="' +
+            esc(entry.id) + '" aria-label="Move down" title="Move down"' + (isLast ? " disabled" : "") + ">\u2193</button>" +
+          '<button class="btn btn-small danger" type="button" data-queue-action="remove" data-id="' +
+            esc(entry.id) + '">Remove</button>' +
+        "</div></li>";
+    }).join("") + "</ul>";
+  }
+
+  // renderQueueHistory draws consumed entries, newest first, each with the
+  // Restore action that puts it back at the end of the active queue.
+  function renderQueueHistory(entries) {
+    var el = document.getElementById("queue-history");
+    if (!el) return;
+    if (!entries.length) {
+      el.innerHTML = "";
+      return;
+    }
+    el.innerHTML = '<ul class="queue-history-items">' + entries.map(function (entry) {
+      var item = entry.item;
+      var title = item && item.title ? String(item.title) : "Item unavailable";
+      var type = item && item.media_type
+        ? '<span class="badge">' + esc(queueTypeLabel(item.media_type)) + "</span>"
+        : "";
+      return '<li class="queue-row queue-row-consumed" data-queue-id="' + esc(entry.id) + '">' +
+        '<div class="queue-row-body">' +
+          '<div class="queue-row-title">' + esc(title) + "</div>" +
+          '<div class="queue-row-meta">' + type +
+            '<span class="muted">' + esc(feedFetchTime(entry.consumed_at)) + "</span></div>" +
+        "</div>" +
+        '<div class="queue-row-actions">' +
+          '<button class="btn btn-small" type="button" data-queue-action="restore" data-id="' +
+            esc(entry.id) + '">Restore</button>' +
+        "</div></li>";
+    }).join("") + "</ul>";
+  }
+
+  // renderQueue loads the active queue and its history, then splits them. The
+  // two lists are rendered separately so the player never has to know how the
+  // rest of the page is arranged.
+  function renderQueue() {
+    var player = document.getElementById("queue-player");
+    if (!player || typeof API.listQueue !== "function") return;
+    API.listQueue(true).then(function (res) {
+      if (!res.ok) {
+        player.innerHTML = '<p class="empty">' + esc(queueProblem(res, "Failed to load the queue.")) + "</p>";
+        return;
+      }
+      var data = res.data || {};
+      var entries = Array.isArray(data.entries) ? data.entries : [];
+      queueActive = entries.filter(function (entry) {
+        return entry && entry.consumed_at == null;
+      }).sort(function (a, b) { return (a.position || 0) - (b.position || 0); });
+      queueConsumed = entries.filter(function (entry) {
+        return entry && entry.consumed_at != null;
+      });
+
+      renderQueuePlayer(queueActive[0] || null);
+      renderQueueList(queueActive.slice(1));
+      renderQueueHistory(queueConsumed);
+
+      var listSection = document.getElementById("queue-list-section");
+      if (listSection) listSection.hidden = queueActive.length === 0;
+      var historySection = document.getElementById("queue-history-section");
+      if (historySection) historySection.hidden = queueConsumed.length === 0;
+
+      var count = document.getElementById("queue-count");
+      if (count) {
+        if (!queueActive.length) {
+          count.textContent = "Queue empty";
+        } else {
+          var text = queueActive.length + (queueActive.length === 1 ? " item" : " items") + " in queue";
+          if (queueConsumed.length) {
+            text += " \u00b7 " + queueConsumed.length + " consumed";
+          }
+          count.textContent = text;
+        }
+      }
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // consumeCurrent advances the queue: the head entry becomes consumed and the
+  // next one slides into the player. A 404 is the empty-queue answer, not a
+  // failure of the page, so it is reported plainly and the state is refreshed.
+  function consumeCurrent() {
+    API.nextQueueEntry().then(function (res) {
+      if (!res.ok) {
+        if (res.status === 404) {
+          toast("The queue is empty.", "error");
+          renderQueue();
+          return;
+        }
+        toast(queueProblem(res, "Could not advance the queue."), "error");
+        return;
+      }
+      adoptMutationToken(res);
+      var entry = res.data || {};
+      var title = entry.item && entry.item.title ? entry.item.title : "";
+      toast(title ? "Consumed \u201c" + title + "\u201d." : "Marked as consumed.", "success");
+      renderQueue();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  function restoreQueueEntry(id) {
+    API.restoreQueueEntry(id).then(function (res) {
+      if (!res.ok) {
+        toast(queueProblem(res, "Could not restore the entry."), "error");
+        return;
+      }
+      adoptMutationToken(res);
+      toast("Restored to the queue.", "success");
+      renderQueue();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // moveQueueEntry moves an entry by one slot. The active list is the playing
+  // order, so an entry's array index is its position; a move past either end
+  // is ignored rather than clamped, because the buttons are disabled there.
+  function moveQueueEntry(id, delta) {
+    var idx = -1;
+    for (var i = 0; i < queueActive.length; i++) {
+      if (queueActive[i].id === id) { idx = i; break; }
+    }
+    if (idx === -1) return;
+    var target = idx + delta;
+    if (target < 0 || target >= queueActive.length) return;
+    API.reorderQueueEntry(id, target).then(function (res) {
+      if (!res.ok) {
+        toast(queueProblem(res, "Could not reorder the queue."), "error");
+        return;
+      }
+      adoptMutationToken(res);
+      renderQueue();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  function removeQueueEntry(id) {
+    API.deleteQueueEntry(id).then(function (res) {
+      if (!res.ok) {
+        toast(queueProblem(res, "Could not remove the entry."), "error");
+        return;
+      }
+      adoptMutationToken(res);
+      toast("Removed from the queue.", "success");
+      renderQueue();
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // handleQueueAction is the delegated click handler for all three queue
+  // containers. The action and entry id travel on the button, so a re-render
+  // can replace the markup without rebinding anything.
+  function handleQueueAction(e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-queue-action]") : null;
+    if (!btn) return;
+    var action = btn.getAttribute("data-queue-action");
+    var id = btn.getAttribute("data-id");
+    if (action === "next") consumeCurrent();
+    else if (action === "restore") restoreQueueEntry(id);
+    else if (action === "remove") removeQueueEntry(id);
+    else if (action === "move-up") moveQueueEntry(id, -1);
+    else if (action === "move-down") moveQueueEntry(id, 1);
+  }
+
+  // markQueueButtonQueued settles an "Add to queue" button into its done
+  // state. It is used for both a successful add and the server's 409 "already
+  // queued" answer, because from the user's point of view the item is in the
+  // queue either way.
+  function markQueueButtonQueued(btn) {
+    btn.disabled = true;
+    btn.textContent = "Queued";
+    btn.setAttribute("data-queue-added", "1");
+    btn.setAttribute("aria-label", "Already in the queue");
+  }
+
+  // addItemToQueue queues one item from a card or the item detail page. The
+  // button is disabled before the request goes out, so a double-click cannot
+  // fire two requests; a failure re-enables it and restores its label so the
+  // user can retry. data-queue-add is shared by both places, which is why the
+  // handler never assumes which page it is on.
+  function addItemToQueue(btn, id) {
+    if (!btn || !id || btn.disabled) return;
+    // Remember the original label so a failed request does not leave the
+    // button reading "Queued".
+    var label = btn.getAttribute("data-queue-label");
+    if (!label) {
+      label = btn.textContent;
+      btn.setAttribute("data-queue-label", label);
+    }
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    var pending;
+    try {
+      pending = API.createQueueEntry(id);
+    } catch (e) {
+      pending = Promise.reject(e);
+    }
+    pending.then(function (res) {
+      btn.removeAttribute("aria-busy");
+      if (res && res.ok) {
+        adoptMutationToken(res);
+        markQueueButtonQueued(btn);
+        toast("Added to the queue.", "success");
+        return;
+      }
+      // 409 means the item is already in the active queue. That is the state
+      // the user asked for, not an error, so the button settles exactly as a
+      // successful add would.
+      if (res && res.status === 409) {
+        markQueueButtonQueued(btn);
+        toast("Already in the queue.");
+        return;
+      }
+      btn.disabled = false;
+      btn.textContent = label;
+      toast(queueProblem(res, "Could not add the item to the queue."), "error");
+    }).catch(function () {
+      btn.removeAttribute("aria-busy");
+      btn.disabled = false;
+      btn.textContent = label;
+      toast("Network error.", "error");
+    });
   }
 
   // ---- stats ----

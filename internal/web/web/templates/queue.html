@@ -1,0 +1,35 @@
+{{define "queue"}}
+{{template "shellHead" .}}
+
+<section class="toolbar">
+  <div class="queue-head">
+    <div>
+      <h1 class="queue-title">Queue</h1>
+      <p class="muted queue-sub">Work through one item at a time. The next entry is playing above; the rest wait their turn.</p>
+    </div>
+    <div class="actions">
+      <span id="queue-count" class="muted queue-count"></span>
+    </div>
+  </div>
+</section>
+
+<!-- Now playing: the head of the queue as a single large card. -->
+<section id="queue-player" class="queue-player" aria-label="Now playing">
+  <p class="loading"><em>Loading queue…</em></p>
+</section>
+
+<section id="queue-list-section" class="list-section queue-section" aria-label="Up next">
+  <h2 class="queue-section-title">Up next</h2>
+  <div id="queue-list" class="queue-list">
+    <p class="loading"><em>Loading queue…</em></p>
+  </div>
+</section>
+
+<!-- Already-consumed entries, newest first. Hidden until there are any. -->
+<section id="queue-history-section" class="list-section queue-section" aria-label="Consumed" hidden>
+  <h2 class="queue-section-title">Consumed</h2>
+  <div id="queue-history" class="queue-history"></div>
+</section>
+
+{{template "shellFoot" .}}
+{{end}}

@@ -6,10 +6,12 @@ Defines the persistence contract; backend-specific code is in subpackages.
   tag list/get/create/rename/delete, token create/get-by-hash/list/revoke/touch,
   session create/get/delete/touch, feed create/get/get-by-url/list/update/delete
   plus the poll bookkeeping (`RecordFeedFetch`, `SeenFeedEntries`,
-  `MarkFeedEntrySeen`, `ItemExistsByURL`), `Stats`, `ChangeToken`, `Ping`,
-  `Close`. `ErrNotFound` and `IsNotFound()` let callers map missing rows to 404s
-  without depending on a driver; `ErrDuplicate` marks a unique-constraint
-  violation (a feed whose URL is already subscribed) so the API answers 409.
+  `MarkFeedEntrySeen`, `ItemExistsByURL`), queue create/get/list/delete/consume/
+  restore/reorder, `Stats`, `ChangeToken`, `Ping`, `Close`. `ErrNotFound` and
+  `IsNotFound()` let callers map missing rows to 404s without depending on a
+  driver; `ErrDuplicate` marks a unique-constraint violation (a feed whose URL is
+  already subscribed, or an item already active in the queue) so the API answers
+  409.
 - `migrate.go` — `Migrate()` creates `schema_migrations` and applies each embedded
   migration not yet recorded, in a transaction per file, with dialect-rewritten
   SQL.

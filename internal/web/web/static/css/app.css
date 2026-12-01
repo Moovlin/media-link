@@ -1328,6 +1328,259 @@ select[multiple] {
   margin-left: auto;
 }
 
+/* ----------------------- queue ---------------------------- */
+.queue-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.queue-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.queue-sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+}
+
+.queue-count {
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.queue-player {
+  margin-bottom: 1.5rem;
+}
+
+/* The player is one card: the embed on top, the item's identity and controls
+   below it. It is the only large surface on the page, so it carries the
+   stronger elevation. */
+.queue-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: border-color var(--t-fast) var(--ease-out),
+    box-shadow var(--t-fast) var(--ease-out);
+}
+
+.queue-card-current:hover {
+  border-color: var(--primary);
+  box-shadow: var(--shadow-lg);
+}
+
+/* 16:9 so a video embed fills the card without letterboxing; the thumbnail
+   fallback is cropped to the same box. */
+.queue-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.queue-media iframe,
+.queue-media img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  object-fit: cover;
+}
+
+.queue-card-body {
+  padding: 1.15rem 1.25rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.queue-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.queue-position {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.queue-item-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.queue-description {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.queue-tags {
+  margin: 0;
+}
+
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.35rem;
+}
+
+.queue-section {
+  margin-top: 1.5rem;
+}
+
+.queue-section-title {
+  margin: 0 0 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.queue-list-items,
+.queue-history-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+/* A waiting entry is a quiet row, not a full card: the player is the focus. */
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--t-fast) var(--ease-out);
+}
+
+.queue-row:hover {
+  border-color: var(--primary);
+}
+
+.queue-row-index {
+  flex: 0 0 auto;
+  width: 1.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: right;
+}
+
+.queue-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.queue-row-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+
+.queue-row-title a {
+  color: var(--text);
+}
+
+.queue-row-title a:hover {
+  color: var(--primary);
+}
+
+.queue-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+}
+
+.queue-row-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.queue-row-actions .btn[disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.queue-row-actions .btn[disabled]:hover {
+  border-color: var(--border);
+}
+
+/* Consumed entries are history, so they read back rather than compete with
+   the active queue. */
+.queue-row-consumed .queue-row-title {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.queue-empty {
+  padding: 1.75rem 1.25rem;
+  text-align: center;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.queue-empty p {
+  margin: 0 0 0.5rem;
+}
+
+.queue-empty p:last-of-type {
+  margin-bottom: 1rem;
+}
+
+/* "Add to queue" on a card or the item detail page settles here once the item
+   is queued, so the action reads as done rather than merely unavailable. */
+.btn[data-queue-added] {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.btn[data-queue-added]:hover,
+.btn[data-queue-added]:active {
+  border-color: var(--border);
+  filter: none;
+  transform: none;
+}
+
 /* ----------------------- item detail -------------------- */
 .item-view {
   display: flex;
@@ -2113,6 +2366,19 @@ select[multiple] {
   .feeds-table .actions {
     width: 1%;
     white-space: nowrap;
+  }
+
+  /* queue rows wrap: the controls drop below the title instead of squeezing
+     it into a one-word column. */
+  .queue-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .queue-row-actions {
+    width: 100%;
+    margin-left: 0;
+    padding-left: 2.25rem;
   }
 
   /* larger touch targets for the media-type bar and legend */

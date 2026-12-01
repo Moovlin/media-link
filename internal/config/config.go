@@ -60,6 +60,11 @@ type Config struct {
 	FeedMaxEntries   int
 	FeedInboxTag     string
 
+	// QueueMarkDone makes consuming a queue entry also set the item's
+	// status to "done". It is off by default: the queue is about playback,
+	// and the item's status is the user's own bookkeeping.
+	QueueMarkDone bool
+
 	AuthStrategies    []string
 	TrustedProxies    []*net.IPNet
 	ProxyHeaders      []string
@@ -112,6 +117,7 @@ func Load() (*Config, error) {
 		NotifyInboxTag:         strings.ToLower(strings.TrimSpace(envStr("NOTIFY_TAG", "inbox"))),
 		FeedEnabled:            envBool("FEED_ENABLED", false),
 		FeedInboxTag:           strings.ToLower(strings.TrimSpace(envStr("FEED_INBOX_TAG", "inbox"))),
+		QueueMarkDone:          envBool("QUEUE_MARK_DONE", false),
 	}
 
 	var err error

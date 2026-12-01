@@ -15,6 +15,12 @@ fetcher, config and logger; `New()` constructs it.
 - `items.go` — CreateItem, ListItems (filters + cursor pagination), GetItem,
   ReplaceItem (PUT), PatchItem (PATCH with `Optional` fields), DeleteItem (204).
 - `tags.go` — ListTags (with item counts), CreateTag, RenameTag, DeleteTag.
+- `queue.go` — the watch queue: ListQueue (`{"entries":[...],"count":N}`, with
+  `?include_consumed=true` for the history), CreateQueueEntry (409 when the item
+  is already queued), NextQueueEntry (consumes the head; 404 on an empty queue),
+  ReorderQueueEntry (400 for a negative position or a consumed entry),
+  DeleteQueueEntry (204) and RestoreQueueEntry. Consuming sets the item's status
+  to `done` when `QUEUE_MARK_DONE` is enabled.
 - `metadata.go` — FetchMetadata (returns metadata, or saves title/description/
   thumbnail onto an item when `item_id` is supplied, honoring `overwrite`);
   maps fetcher sentinel errors to 503/422/415/504/502; `FetchMetadataDisabled`

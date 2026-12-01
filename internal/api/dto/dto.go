@@ -101,6 +101,16 @@ type UpdateFeedRequest struct {
 	IntervalSecs Optional[int]      `json:"interval_seconds"`
 }
 
+// CreateQueueEntryRequest is the body of a queue-add request.
+type CreateQueueEntryRequest struct {
+	ItemID string `json:"item_id"`
+}
+
+// ReorderQueueEntryRequest is the body of a queue-reorder request.
+type ReorderQueueEntryRequest struct {
+	Position int `json:"position"`
+}
+
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // ValidateURL requires an absolute http(s) URL.
@@ -144,6 +154,25 @@ func ValidateFeedInterval(secs int) (int, error) {
 		return 0, fmt.Errorf("must be 0 for the default or between %d and %d seconds", minFeedInterval, maxFeedInterval)
 	}
 	return secs, nil
+}
+
+// ValidateQueueItemID checks that a queue-add request names an item.
+func ValidateQueueItemID(itemID string) (string, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return "", errors.New("is required")
+	}
+	return itemID, nil
+}
+
+// ValidateQueuePosition checks the target position of a reorder request. The
+// store clamps a position past the end of the queue, but a negative one is
+// meaningless and is rejected rather than silently clamped to the front.
+func ValidateQueuePosition(position int) error {
+	if position < 0 {
+		return errors.New("must be zero or greater")
+	}
+	return nil
 }
 
 // ValidateMediaType normalizes and checks a media type slug.

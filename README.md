@@ -7,6 +7,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - Create, read, update and delete media items with tags, status, rating and free-form JSON metadata
 - Filtering by query text, media type, tag, status and rating, with cursor pagination
 - An inbox page (`/inbox`): a queue of items tagged `inbox`, oldest first, with inline tag editing that advances card by card and a review panel that can revert the changes
+- A queue page (`/queue`): an ordered watch queue worked through one item at a time, with the current item embedded, a reorderable "Up next" list and a restorable consumed history
 - Tag suggestions in the create and edit modals, derived from the tags of similar items
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
@@ -65,6 +66,12 @@ All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid
 | `PATCH` | `/api/v1/feeds/{id}` | Edit a feed's tags or interval |
 | `DELETE` | `/api/v1/feeds/{id}` | Unsubscribe |
 | `POST` | `/api/v1/feeds/{id}/refresh` | Poll one feed now |
+| `GET` | `/api/v1/queue` | List the active queue (add `?include_consumed=true` for the history) |
+| `POST` | `/api/v1/queue` | Add an item to the queue (`{"item_id":"..."}`) |
+| `POST` | `/api/v1/queue/next` | Consume and return the head of the queue |
+| `PATCH` | `/api/v1/queue/{id}` | Move an entry to a zero-based position |
+| `DELETE` | `/api/v1/queue/{id}` | Remove an entry |
+| `POST` | `/api/v1/queue/{id}/restore` | Put a consumed entry back at the end |
 | `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`) |
 | `GET` | `/api/v1/me` | Current principal (token, OIDC session or trusted proxy) |
 | `GET` | `/api/v1/changes` | Change token for cross-tab sync (see below) |
@@ -153,21 +160,22 @@ curl -H "Authorization: Bearer ml_..." http://localhost:8080/api/v1/changes
 ```
 
 ```json
-{"token": "i:42:2026-11-28T21:04:11.512331Z|t:8:2026-11-26T09:15:02.0912Z"}
+{"token": "i:42:2026-11-28T21:04:11.512331Z|t:8:2026-11-26T09:15:02.0912Z|q:3:2026-11-29T08:12:44.1201Z"}
 ```
 
 The token is an opaque digest of "did anything change": the row count and the newest
-`updated_at` of `media_items` and of `tags`. It moves on every item create, update and
-delete and on every tag create, **rename** and delete. Renames need `tags.updated_at`
+`updated_at` of `media_items`, of `tags` and of `queue_entries`. It moves on every item
+create, update and delete, on every tag create, **rename** and delete, and on every
+queue add, consume, restore, reorder and delete. Renames need `tags.updated_at`
 (added in migration `0003`), and the counts are what make deletes visible: removing a
 row that is not the newest leaves `MAX(updated_at)` exactly where it was.
 
 The web UI polls this endpoint every 3 seconds while a session is active, and reloads
-whatever the current page shows (list, open item, tags or stats) when the token moves —
-so an edit made in one tab appears in the others without a manual reload. There is no
-push channel: no SSE, no WebSocket. The token is deliberately global (per-user
-attribution is out of scope), which is the right behavior for a self-hosted library
-where every open tab belongs to someone who wants to see the change.
+whatever the current page shows (list, open item, tags, stats, feeds, inbox or queue)
+when the token moves — so an edit made in one tab appears in the others without a
+manual reload. There is no push channel: no SSE, no WebSocket. The token is deliberately
+global (per-user attribution is out of scope), which is the right behavior for a
+self-hosted library where every open tab belongs to someone who wants to see the change.
 
 A change that arrives from another tab is diffed against the list on screen rather than
 redrawn. Cards that appeared fade and slide in, cards that changed pulse once, cards
@@ -182,13 +190,15 @@ Every successful mutation also returns the token of the state it wrote, in an
 
 ```
 HTTP/1.1 201 Created
-X-Change-Token: i:43:2026-11-28T21:09:55.091203Z|t:8:2026-11-26T09:15:02.0912Z
+X-Change-Token: i:43:2026-11-28T21:09:55.091203Z|t:8:2026-11-26T09:15:02.0912Z|q:3:2026-11-29T08:12:44.1201Z
 ```
 
 The value travels in a header rather than in the JSON body so the existing item and tag
 payloads stay unchanged and so `204 No Content` deletes can carry it too. It is stamped by
-`POST/PUT/PATCH/DELETE /api/v1/items…`, `POST/PATCH/DELETE /api/v1/tags…` and
-`POST /api/v1/metadata/fetch` when `item_id` is present. The client uses it to move its
+`POST/PUT/PATCH/DELETE /api/v1/items…`, `POST/PATCH/DELETE /api/v1/tags…`,
+`POST/PATCH/DELETE /api/v1/queue…`, `POST /api/v1/queue/next` and
+`POST /api/v1/queue/{id}/restore`, and `POST /api/v1/metadata/fetch` when `item_id` is
+present. The client uses it to move its
 polling baseline to exactly the state it just rendered, which is what stops a tab from
 reloading a second time for its own write; a tab that gets no stamp falls back to ignoring
 the next difference it observes. Failed writes (400/404) carry no token, since nothing
@@ -352,6 +362,18 @@ disabled by default; set `MEDIALINK_FEED_ENABLED=true` to start the poller.
 Feed URLs pass the same public-address SSRF guards as the metadata fetcher —
 private IPs and DNS rebinding are rejected — but any port is allowed, because
 feeds are often served from a high port. The full guide is in `docs/feeds.md`.
+
+### Queue
+
+The watch queue (`/queue`) is an ordered list of items worked through one at a
+time. Consuming an entry only moves it to the consumed history; the item's
+status is left alone, because the queue is about playback and the status is the
+user's own bookkeeping. Set `MEDIALINK_QUEUE_MARK_DONE=true` to also mark the
+item `done` when its entry is consumed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `QUEUE_MARK_DONE` | `false` | Set an item's status to `done` when its queue entry is consumed |
 
 ### SQLite
 

@@ -57,6 +57,9 @@ func TestRenderPages(t *testing.T) {
 		// The inbox queue is populated client-side from the API, so the server
 		// only renders the container and its loading state.
 		{"/inbox", []string{"Loading inbox…", "inbox-queue", "inbox-review"}, nil},
+		// The queue is populated client-side from the API; the server renders
+		// the player, the waiting list and the (hidden) history containers.
+		{"/queue", []string{"Loading queue…", "queue-player", "queue-list", "queue-history"}, nil},
 		// The feeds page is populated client-side from the API, so the server
 		// only renders the table and its loading state.
 		{"/feeds", []string{"Loading feeds…", "New feed"}, nil},
@@ -226,7 +229,7 @@ func TestClientScriptsIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("web.New: %v", err)
 	}
-	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/inbox", "/session"} {
+	for _, path := range []string{"/", "/item/", "/tags", "/stats", "/inbox", "/queue", "/session"} {
 		body := render(t, h, path, false)
 		for _, script := range []string{"/static/js/api.js", "/static/js/app.js"} {
 			if !strings.Contains(body, `<script src="`+script+`?v=`) {
@@ -503,5 +506,41 @@ func TestInboxNavLink(t *testing.T) {
 	// The review toggle starts hidden too: there is nothing to review yet.
 	if !regexp.MustCompile(`id="inbox-review-toggle"[^>]*hidden[^>]*>`).MatchString(body) {
 		t.Error("the inbox review toggle should be hidden on load")
+	}
+}
+
+// TestQueuePage ensures the queue is reachable from the nav and that GET /queue
+// renders its player, waiting list and history containers. The page is filled
+// client-side, so the server renders the shells and their loading states; the
+// history starts hidden because it is empty until entries are consumed.
+func TestQueuePage(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+
+	for _, path := range []string{"/", "/inbox", "/feeds"} {
+		body := render(t, h, path, false)
+		if !strings.Contains(body, `href="/queue"`) {
+			t.Errorf("%s: nav is missing the /queue link", path)
+		}
+	}
+
+	body := render(t, h, "/queue", false)
+	for _, want := range []string{
+		`id="queue-player"`,
+		`id="queue-list"`,
+		`id="queue-history"`,
+		`id="queue-count"`,
+		"Loading queue",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("queue page is missing %q", want)
+		}
+	}
+	// The history section is empty on load, so it must not be shown.
+	if !regexp.MustCompile(`id="queue-history-section"[^>]*hidden[^>]*>`).MatchString(body) {
+		t.Error("the queue history section should be hidden on load")
 	}
 }
