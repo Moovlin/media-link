@@ -716,18 +716,37 @@
         var doneId = btn.getAttribute("data-inbox-done");
         if (doneId) { doneInbox(doneId); return; }
       });
-    // A result in the search list is picked by clicking it. The handler is
-    // on the document because the same search is used on the inbox cards and
-    // in the edit modal.
+    // A result in the search list is picked by clicking it, tapping it, or
+    // pressing Enter on the highlighted one. The handler is on the document
+    // because the same search is used on the inbox cards, in the edit modal
+    // and on the item detail page.
+    //
+    // A tap on a touch screen fires touchend AND then a click the browser
+    // synthesises. Applying the tag on both would apply it twice, and since
+    // a tag is a checkbox the second application would tick it straight back
+    // off — the tap would appear to do nothing. So the touch is handled on
+    // touchend and the click that follows it is ignored.
     document.addEventListener("click", function (e) {
-      var opt = e.target.closest ? e.target.closest("[data-tag-search-tag]") : null;
-      if (!opt) return;
-      var scope = opt.getAttribute("data-tag-search-scope");
-      if (!scope) return;
-      tickTag(scope, opt.getAttribute("data-tag-search-tag"));
-      var parts = tagSearchScope(scope);
-      if (parts.input) parts.input.value = "";
-      updateTagSearch(scope, tagSearchOptions(scope));
+      if (suppressTagSearchClick()) return;
+      applyTagSearchOption(e.target);
+    });
+    // The touch handler applies the tag on touchend and marks the click that
+    // the browser will synthesise straight after, so it is ignored.
+    //
+    // It does not call preventDefault(): the results list scrolls, and
+    // preventing the default would stop the user scrolling the results with
+    // a finger. Only the duplicate application is suppressed.
+    document.addEventListener("touchend", function (e) {
+      if (!applyTagSearchOption(e.target)) return;
+      markTagSearchTouch();
+    }, { passive: true });
+    // The item detail page writes its tags when the user presses "Apply
+    // tags". The button is drawn by renderDetail, so it is looked up when
+    // the page is drawn rather than bound once at startup.
+    document.addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest("#detail-apply-tags") : null;
+      if (!btn) return;
+      applyDetailTags();
     });
     // The search field filters the known tags as you type.
     document.addEventListener("input", function (e) {
@@ -735,6 +754,18 @@
       if (!input) return;
       var scope = input.getAttribute("data-tag-search-scope");
       updateTagSearch(scope, tagSearchOptions(scope));
+    });
+    // Focusing the search field reloads the tag list, so the results offer
+    // every tag the server knows about. The cached list is a snapshot, and a
+    // tag can be created in another tab or by another client; without this
+    // such a tag could not be applied from here.
+    document.addEventListener("focusin", function (e) {
+      var input = e.target.closest ? e.target.closest("[data-tag-search-scope]") : null;
+      if (!input) return;
+      var scope = input.getAttribute("data-tag-search-scope");
+      refreshTags().then(function () {
+        updateTagSearch(scope, tagSearchOptions(scope));
+      });
     });
     // Arrow keys move the highlight, Enter applies it (or creates the tag
     // when nothing matched), Escape closes the results.
@@ -821,6 +852,25 @@
       // re-applying it, so the bar acts as a two-way toggle.
       sel.value = sel.value === type ? "" : type;
       applyFilters();
+    });
+    // A tag chip on a card filters the list by that tag. The chips say
+    // "Filter by tag", so clicking one has to do that.
+    document.addEventListener("click", function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest(".chip[data-tag]") : null;
+      if (!chip) return;
+      // The chip is inside a card, and the card has its own controls. The
+      // tag chip is not one of them, so the click is the filter and nothing
+      // else.
+      var name = chip.getAttribute("data-tag");
+      if (!name) return;
+      toggleTagFilter(name);
+    });
+    // The tag filter chip carries a remove button, so the filter can be
+    // undone without hunting for the card it came from.
+    document.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-clear-tag]") : null;
+      if (!btn) return;
+      setTagFilter("");
     });
   }
 
@@ -1015,9 +1065,52 @@
     if (val("f-min-rating")) n++;
     if (val("f-max-rating")) n++;
     if (val("f-sort") !== "created_at:desc") n++;
+    // The tag filter counts too: it is a filter the user has applied, and
+    // the badge is what says "the list is narrowed".
+    if (state.tag) n++;
     count.hidden = n === 0;
     count.textContent = String(n);
     toggle.classList.toggle("is-active", n > 0);
+    renderTagFilterChip();
+  }
+
+  // renderTagFilterChip draws the chip that shows the active tag filter. The
+  // filter is set by clicking a tag on a card, which is not a form control,
+  // so without a chip the user would have no way to see it or take it back.
+  //
+  // It is drawn into the filter panel, next to the other filters.
+  function renderTagFilterChip() {
+    var holder = document.getElementById("f-tag-filter");
+    if (!holder) return;
+    if (!state.tag) {
+      holder.innerHTML = "";
+      holder.hidden = true;
+      return;
+    }
+    holder.hidden = false;
+    holder.innerHTML = '<span class="chip" data-tag="' + esc(state.tag) + '">' +
+      esc(state.tag) +
+      '<button type="button" class="btn icon-btn" data-clear-tag="' + esc(state.tag) + '"' +
+      ' aria-label="Remove the ' + esc(state.tag) + ' tag filter">×</button>' +
+      "</span>";
+  }
+
+  // setTagFilter filters the list by a tag, or clears the filter when the
+  // name is empty. It is the single place the tag filter changes, so the
+  // chip, the badge and the list always agree.
+  function setTagFilter(name) {
+    state.tag = name || "";
+    state.cursor = "";
+    renderTagFilterChip();
+    updateFilterBadge();
+    refresh({ list: true });
+  }
+
+  // toggleTagFilter applies a tag filter, or takes it back when the same
+  // tag is clicked again. A card's tag chip is a two-way toggle, the same
+  // way the type bar is.
+  function toggleTagFilter(name) {
+    setTagFilter(state.tag === name ? "" : name);
   }
 
   function clearFilters() {
@@ -1029,6 +1122,8 @@
     setVal("f-min-rating", "");
     setVal("f-max-rating", "");
     setVal("f-sort", "created_at:desc");
+    // The tag filter goes too: it is one of the filters the button clears.
+    state.tag = "";
     applyFilters();
   }
 
@@ -1077,7 +1172,7 @@
     updateFilterBadge();
     syncTypeBarActive();
     if (state.types.length || state.min_rating || state.max_rating ||
-        state.sort !== "created_at" || state.order !== "desc") {
+        state.tag || state.sort !== "created_at" || state.order !== "desc") {
       setFiltersOpen(true);
     }
   }
@@ -1816,13 +1911,54 @@
 
   // ---- item ----
   function renderItem(id) {
-    API.getItem(id).then(function (res) {
-      if (!res.ok) { toast("Item not found.", "error"); navigate("/"); return; }
+    // The ticks are captured before the page is replaced: they belong to the
+    // picker that is about to be thrown away.
+    var ticks = captureDetailTicks();
+    // The picker draws tag NAMES, and the tag list is what carries them. The
+    // detail page is the one page that did not load the tag list before, so
+    // the item's own tags would have been drawn under a placeholder name.
+    ensureTags().then(function () {
+      return API.getItem(id);
+    }).then(function (res) {
+      if (!res || !res.ok) { toast("Item not found.", "error"); navigate("/"); return; }
       var item = res.data;
       itemsById[item.id] = item;
       var el = document.getElementById("item-view");
+      if (!el) return;
       el.innerHTML = renderDetail(item);
+      // The new picker is drawn from the item's own tags; the user's choices
+      // are put back on top of it.
+      restoreDetailTicks(ticks);
+      // The search field starts empty, so a stale query from a previous item
+      // does not show as results.
+      var search = tagSearchScope(DETAIL_TAG_SCOPE);
+      if (search.input) search.input.value = "";
+      updateTagSearch(DETAIL_TAG_SCOPE, tagSearchOptions(DETAIL_TAG_SCOPE));
     }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // captureDetailTicks records which tag checkboxes are ticked in the detail
+  // page's picker, so a redraw can restore them instead of wiping the user's
+  // choices. It returns null when there is no picker, which is the case off
+  // the detail page.
+  function captureDetailTicks() {
+    var container = document.getElementById("tag-picker-" + DETAIL_TAG_SCOPE);
+    if (!container) return null;
+    return Array.from(container.querySelectorAll("input:checked")).map(function (i) {
+      return i.value;
+    });
+  }
+
+  // restoreDetailTicks puts the captured ticks back after a redraw. A tick
+  // for a tag the picker does not offer is dropped: the server would not
+  // accept it either.
+  function restoreDetailTicks(ticked) {
+    if (!ticked) return;
+    var container = document.getElementById("tag-picker-" + DETAIL_TAG_SCOPE);
+    if (!container) return;
+    container.querySelectorAll("input[type=checkbox]").forEach(function (input) {
+      input.checked = ticked.indexOf(input.value) !== -1;
+    });
   }
 
   function renderDetail(item) {
@@ -1844,6 +1980,11 @@
       '<span class="muted">' + esc(item.created_at) + '</span>' +
       '</div>' +
       (chip ? '<div class="tags">' + chip + '</div>' : "") +
+      // The tag editor. It carries the scope "d", which is what the tag
+      // search looks up: the picker, the input, the results list and the
+      // prompt all take the scope as their element id suffix. The search
+      // finds another tag or creates a new one; the button writes them.
+      detailTagEditorHTML(item) +
       '<div class="item-actions">' +
       '<button type="button" class="btn" data-action="edit" data-json="' + esc(JSON.stringify(item)) + '">Edit</button>' +
       (META_FETCH && item.url ? '<button type="button" class="btn" data-action="fetch" data-json="' + esc(JSON.stringify(item)) + '">Fetch metadata</button>' : "") +
@@ -1851,6 +1992,53 @@
       '</div>' +
       '</aside>' +
       '</div>';
+  }
+
+  // DETAIL_TAG_SCOPE is the scope of the item detail page's tag editor. The
+  // scope is the suffix of every element id the editor owns, which is how
+  // the shared tag search finds them.
+  var DETAIL_TAG_SCOPE = "d";
+
+  // detailTagEditorHTML draws the item detail page's tag editor: the item's
+  // own tags as checked chips, a search field that finds another tag or
+  // creates a new one, and a button that writes them.
+  //
+  // The item's own tags are drawn as checked chips so they can be unticked.
+  // A tag that is not in the cached tag list is still listed, under a
+  // placeholder name, so the item's tags never disappear.
+  function detailTagEditorHTML(item) {
+    return '<div class="detail-tags">' +
+      '<div class="tags-picker" id="tag-picker-' + DETAIL_TAG_SCOPE + '">' +
+      detailTagPickerHTML(item) +
+      '</div>' +
+      '<div class="tag-search">' +
+      '<input type="text" class="tag-search-input" id="tag-search-input-' + DETAIL_TAG_SCOPE + '" ' +
+      'data-tag-search-scope="' + DETAIL_TAG_SCOPE + '" ' +
+      'placeholder="Search or add a tag…" aria-label="Search or add a tag for this item" ' +
+      'maxlength="40" autocomplete="off" role="combobox" aria-expanded="false" ' +
+      'aria-autocomplete="list" aria-controls="tag-search-list-' + DETAIL_TAG_SCOPE + '">' +
+      '<ul class="tag-search-list" id="tag-search-list-' + DETAIL_TAG_SCOPE + '" role="listbox" hidden></ul>' +
+      '<div class="tag-search-prompt" id="tag-search-prompt-' + DETAIL_TAG_SCOPE + '" hidden></div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-small" id="detail-apply-tags">Apply tags</button>' +
+      '</div>';
+  }
+
+  // detailTagPickerHTML draws the item's own tags as checked chips, so they
+  // can be unticked. A tag that is not in the cached tag list is still
+  // listed, under a placeholder name, so the item's tags never disappear.
+  function detailTagPickerHTML(item) {
+    var html = "";
+    var selected = (item && item.tag_ids) || [];
+    selected.forEach(function (id) {
+      var tag = (tagsList || []).filter(function (t) { return t.id === id; })[0];
+      // The inbox marker is the queue's own marker, not a label, so it is
+      // never offered here.
+      if (tag && tag.name === INBOX_TAG) return;
+      html += '<label class="chip"><input type="checkbox" value="' + esc(id) + '" checked>' +
+        esc(tag ? tag.name : "?") + "</label>";
+    });
+    return html;
   }
 
   function fetchMetadataForItem(item) {
@@ -2342,6 +2530,22 @@
     return tagsPending;
   }
 
+  // refreshTags reloads the tag list even when it is already cached, and
+  // resolves with the fresh list.
+  //
+  // The cache is a snapshot, and a tag can be created anywhere: in another
+  // tab, by another client, or by the tags page. A tag the client has never
+  // seen cannot be applied, so the search asks the server before it starts
+  // offering names — otherwise the dropdown would silently leave out a tag
+  // that exists.
+  function refreshTags() {
+    if (typeof API.listTags !== "function") return Promise.resolve(tagsList);
+    return loadTags().then(function (list) {
+      tagsLoaded = true;
+      return list;
+    });
+  }
+
   // ---- tag suggestions ----
   // clearCreateSuggestions empties the create modal's suggestion row.
   function clearCreateSuggestions() {
@@ -2583,6 +2787,15 @@
       // new tag names (or a dropped tag) without the user reopening it. The
       // current selection is kept, so a tag the user unticked stays unticked.
       if (editing) renderEditTagPicker(editItemTagIds(), editSuggestedNames());
+      // The item detail page's picker shows the same names, so it is
+      // rebuilt too. The ticks are kept, the same way.
+      var detailPicker = document.getElementById("tag-picker-" + DETAIL_TAG_SCOPE);
+      if (detailPicker) {
+        var ticks = captureDetailTicks();
+        var item = itemsById[detailItemId()] || {};
+        detailPicker.innerHTML = detailTagPickerHTML(item);
+        restoreDetailTicks(ticks);
+      }
     }).catch(function () { toast("Network error.", "error"); });
   }
 
@@ -3075,6 +3288,47 @@
     }).catch(function () { toast("Network error.", "error"); });
   }
 
+  // applyDetailTags writes the tags ticked in the item detail page's picker
+  // to the API as a tags-only PATCH. Nothing else on the item is touched:
+  // the server only sets the fields a PATCH body carries.
+  //
+  // The API takes tag NAMES, so the checked ids are translated on the way
+  // out — sending an id would create a tag literally named after the UUID.
+  //
+  // The `inbox` marker is dropped from the write: it is the queue's marker,
+  // not one of the labels the user chose.
+  function applyDetailTags() {
+    var container = document.getElementById("tag-picker-" + DETAIL_TAG_SCOPE);
+    if (!container) return;
+    var tagIds = Array.from(container.querySelectorAll("input:checked")).map(function (i) {
+      return i.value;
+    });
+    var id = detailItemId();
+    if (!id) return;
+    // The names can only be resolved once the tag list is in the cache, so
+    // the write waits for it. Resolving them without it would drop the
+    // item's tags.
+    ensureTags().then(function () {
+      var after = tagNamesFromIds(tagIds).filter(function (name) {
+        return name !== INBOX_TAG;
+      });
+      return API.patchItem(id, { tags: after }).then(function (res) {
+        if (!res.ok) { toast("Could not update tags.", "error"); return; }
+        adoptMutationToken(res);
+        toast("Tags updated.", "success");
+        refresh({ item: id, tags: true });
+      });
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // detailItemId returns the id of the item the detail page is showing, or
+  // null when the detail page is not open. The page is at /item/<id>, which
+  // is the same path route() matches.
+  function detailItemId() {
+    var m = /^\/item\/([^/?#]+)$/.exec(stripBase(location.pathname));
+    return m ? m[1] : null;
+  }
+
   // recordInboxChange remembers what a pass changed so the review panel can
   // show it and revert it.
   function recordInboxChange(id, title, before, after) {
@@ -3208,8 +3462,63 @@
   // hides the `inbox` marker — it is the queue's own marker, not a label the
   // user picks — while the edit modal shows it, because that is where an
   // existing item is moved into the inbox.
+  //
+  // The item detail page hides it too: the marker means "this item is
+  // waiting to be triaged", not "this item is labelled inbox", and offering
+  // it there would let the user tick a marker that is not a label.
   function tagSearchOptions(scope) {
     return { hideInbox: scope !== "e" };
+  }
+
+  // applyTagSearchOption applies the tag under the event's target, if the
+  // target is a result in a search list. It reports whether it applied
+  // anything, so the touch handler knows there is a click to suppress.
+  //
+  // The option carries its scope, which is how a click on a result is routed
+  // to the right picker. The list is left open afterwards so several tags can
+  // be applied in a row: the tag that was applied drops out of the results,
+  // so the list is often empty right after — and the next thing the user
+  // wants to do is pick another tag.
+  function applyTagSearchOption(target) {
+    var opt = target && target.closest ? target.closest("[data-tag-search-tag]") : null;
+    if (!opt) return false;
+    var scope = opt.getAttribute("data-tag-search-scope");
+    if (!scope) return false;
+    var tagId = opt.getAttribute("data-tag-search-tag");
+    if (!tagId) return false;
+    tickTag(scope, tagId);
+    var parts = tagSearchScope(scope);
+    if (parts.input) parts.input.value = "";
+    updateTagSearch(scope, { keepOpen: true, hideInbox: tagSearchOptions(scope).hideInbox });
+    return true;
+  }
+
+  // The time of the last tap that applied a tag. The click the browser
+  // synthesises after a tap has to be ignored, or the tag would be applied
+  // twice — and applied twice means unticked, because a tag is a checkbox.
+  var tagSearchTouchAt = 0;
+
+  // markTagSearchTouch records that a tap has just applied a tag, so the
+  // click that follows it can be recognised and ignored.
+  function markTagSearchTouch() {
+    tagSearchTouchAt = Date.now();
+  }
+
+  // suppressTagSearchClick reports whether this click is the one the browser
+  // synthesised after a tap, in which case it must not apply the tag again.
+  //
+  // The window is short enough that a deliberate mouse click a moment later
+  // still works, and long enough to cover the gap between the tap and the
+  // synthesised click.
+  var TAG_SEARCH_TOUCH_WINDOW_MS = 700;
+  function suppressTagSearchClick() {
+    if (!tagSearchTouchAt) return false;
+    if (Date.now() - tagSearchTouchAt > TAG_SEARCH_TOUCH_WINDOW_MS) {
+      tagSearchTouchAt = 0;
+      return false;
+    }
+    tagSearchTouchAt = 0;
+    return true;
   }
 
   // tagSearchMatches returns the tags that match the search text, best
@@ -3253,6 +3562,19 @@
   // updateTagSearch re-filters the results for a scope and redraws the list
   // and the prompt. The prompt is the "Add <what you typed>" line, shown
   // when the typed text matches no existing tag.
+  //
+  // Each option carries the scope it belongs to and the id that the input's
+  // aria-activedescendant points at. The scope is what lets a click or a tap
+  // on an option be handled: the handler is delegated on the document, so it
+  // finds the option through the DOM and reads the scope off it. Without it
+  // the option could be found but not acted on — the click did nothing, and
+  // only the keyboard path worked.
+  //
+  // The list is kept open when it has nothing to show, rather than vanishing.
+  // A tag that has just been applied drops out of the results (the search
+  // leaves out the tags the picker already carries), so an emptied list is
+  // the normal state right after a pick — and the user is likely to want to
+  // pick another tag straight away.
   function updateTagSearch(scope, opts) {
     opts = opts || {};
     var parts = tagSearchScope(scope);
@@ -3267,14 +3589,31 @@
     var html = "";
     matches.forEach(function (tag, i) {
       html += '<li class="tag-search-item' + (i === state.index ? " is-active" : "") + '"' +
+        ' id="' + esc(tagSearchOptionId(scope, i)) + '"' +
         ' role="option" aria-selected="' + (i === state.index ? "true" : "false") + '"' +
+        ' data-tag-search-scope="' + esc(scope) + '"' +
         ' data-tag-search-tag="' + esc(tag.id) + '" data-tag-search-name="' + esc(tag.name) + '">' +
         esc(tag.name) + "</li>";
     });
     parts.list.innerHTML = html;
-    parts.list.hidden = !matches.length;
+    // The list stays open while there is something to pick. It is also left
+    // open when a pick emptied it, because the next keystroke re-filters it
+    // anyway and a dropdown that disappears on every pick would force the
+    // user to re-open it for each tag.
+    var open = !!matches.length || opts.keepOpen;
+    parts.list.hidden = !open;
     if (parts.input.setAttribute) {
-      parts.input.setAttribute("aria-expanded", String(!!matches.length));
+      parts.input.setAttribute("aria-expanded", String(open));
+    }
+    // The highlighted option is what Enter would apply, so the input points
+    // at it. When nothing is highlighted the reference is removed: a
+    // dangling aria-activedescendant is worse than none at all.
+    if (parts.input.setAttribute) {
+      if (state.index >= 0) {
+        parts.input.setAttribute("aria-activedescendant", tagSearchOptionId(scope, state.index));
+      } else {
+        parts.input.removeAttribute("aria-activedescendant");
+      }
     }
 
     // The prompt offers to create the tag that was typed. It is only shown
@@ -3288,6 +3627,13 @@
         parts.prompt.innerHTML = "";
       }
     }
+  }
+
+  // tagSearchOptionId is the id of the nth result in a scope. The input's
+  // aria-activedescendant points at it, so the two must be generated the
+  // same way.
+  function tagSearchOptionId(scope, index) {
+    return "tag-search-opt-" + scope + "-" + index;
   }
 
   // moveTagSearch moves the highlight through the results, wrapping around.
@@ -3308,12 +3654,15 @@
       items[i].setAttribute("aria-selected", String(active));
     }
     if (parts.input && parts.input.setAttribute) {
-      parts.input.setAttribute("aria-activedescendant", "tag-search-opt-" + scope + "-" + index);
+      parts.input.setAttribute("aria-activedescendant", tagSearchOptionId(scope, index));
     }
   }
 
   // commitTagSearch applies whatever the search field is pointing at: the
   // highlighted result, or — when nothing matched — a newly created tag.
+  //
+  // The results list is left open, so several tags can be applied in a row
+  // from the keyboard as well as with a pointer.
   function commitTagSearch(scope, opts) {
     opts = opts || {};
     var parts = tagSearchScope(scope);
@@ -3325,7 +3674,7 @@
       var tag = state.matches[state.index];
       tickTag(scope, tag.id);
       parts.input.value = "";
-      updateTagSearch(scope, opts);
+      updateTagSearch(scope, { keepOpen: true, hideInbox: opts.hideInbox });
       return;
     }
     if (!typed) return;
@@ -3350,7 +3699,7 @@
       tickTag(scope, existing.id);
       var input = tagSearchScope(scope).input;
       if (input) input.value = "";
-      updateTagSearch(scope, opts);
+      updateTagSearch(scope, { keepOpen: true, hideInbox: opts.hideInbox });
       return;
     }
     if (typeof API.createTag !== "function") return;
@@ -3363,7 +3712,7 @@
       tickTag(scope, tag.id);
       var input = tagSearchScope(scope).input;
       if (input) input.value = "";
-      updateTagSearch(scope, opts);
+      updateTagSearch(scope, { keepOpen: true, hideInbox: opts.hideInbox });
       toast('Added "' + name + '".', "success");
     }).catch(function () { toast("Network error.", "error"); });
   }

@@ -84,6 +84,11 @@
         </select>
       </label>
 
+      <!-- The active tag filter. It is set by clicking a tag on a card, so
+           it is not a form control: the chip is drawn by app.js and carries
+           the button that takes the filter back. -->
+      <div class="field" id="f-tag-filter" hidden></div>
+
       <button id="f-clear" class="btn ghost" type="button">Clear filters</button>
     </div>
   </form>

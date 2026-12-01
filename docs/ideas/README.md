@@ -9,6 +9,7 @@ separate file with its own goal, shape, open questions and rough size.
 |---|---|---|
 | Inbox feed with fast tag editing | 3–5 days | [short-term/inbox-feed.md](short-term/inbox-feed.md) — **implemented** |
 | Tag auto-suggestion in the UI | 2–3 days | [short-term/tag-auto-suggestion.md](short-term/tag-auto-suggestion.md) — **implemented** |
+| Apply a tag from anywhere: mouse, keyboard and touch | 1 day | [short-term/tag-apply-anywhere.md](short-term/tag-apply-anywhere.md) — **implemented** |
 | Auto-tag on create | 1–2 days | [short-term/auto-tag-on-create.md](short-term/auto-tag-on-create.md) |
 | Random item based on filters | 1–2 days | [short-term/random-item.md](short-term/random-item.md) |
 | Token sessions show as signed out | a few hours | [short-term/token-session-signed-out.md](short-term/token-session-signed-out.md) |
@@ -20,7 +21,8 @@ separate file with its own goal, shape, open questions and rough size.
 | In-app watch queue | [medium-term/in-app-queue.md](medium-term/in-app-queue.md) |
 | RSS feed scraping | [medium-term/rss-feed-scraping.md](medium-term/rss-feed-scraping.md) |
 | YouTube playlist and channel monitoring | [medium-term/youtube-monitoring.md](medium-term/youtube-monitoring.md) |
-| Notifications for automatically added items | [medium-term/notifications.md](medium-term/notifications.md) |
+| Notifications for automatically added items | [medium-term/notifications.md](medium-term/notifications.md) — **implemented** (webhook channel) |
+| Timestamps are not lexicographically ordered | [medium-term/timestamp-ordering.md](medium-term/timestamp-ordering.md) |
 | Private feed scraping | [medium-term/private-feed-scraping.md](medium-term/private-feed-scraping.md) |
 
 ## Long term
@@ -32,8 +34,14 @@ separate file with its own goal, shape, open questions and rough size.
 
 ## Ordering and dependencies
 
-Two of the five short-term ideas are done: tag auto-suggestion and the inbox
-feed. The three that remain are independent of each other.
+Three of the five short-term ideas are done: tag auto-suggestion, the inbox
+feed, and apply-a-tag-from-anywhere. The two that remain are independent of
+each other.
+
+**Apply a tag from anywhere** fixed the tag dropdown itself: the options
+rendered without the scope the click handler needed, so clicking or tapping a
+tag did nothing and only the keyboard path worked. It also gave the item
+detail page a picker and made a card's tag chip filter the list.
 
 **Auto-tag on create** is the cheapest remaining idea (1–2 days). It reuses
 `store.SuggestTags`, the similarity signal tag auto-suggestion built, so

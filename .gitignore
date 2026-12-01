@@ -18,3 +18,6 @@ package-lock.json
 
 # Logs
 *.log
+
+# Deepwork session state
+.slim/deepwork/

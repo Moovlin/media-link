@@ -821,8 +821,12 @@ select[multiple] {
   transition: background var(--t-fast) var(--ease-out);
 }
 
-.chip:hover {
-  background: rgba(217, 119, 6, 0.28);
+/* Guarded like the dropdown options: on a touch screen :hover sticks after a
+   tap, leaving the chip looking selected when it is not. */
+@media (hover: hover) {
+  .chip:hover {
+    background: rgba(217, 119, 6, 0.28);
+  }
 }
 
 .chip:focus-visible {
@@ -1177,13 +1181,23 @@ select[multiple] {
   cursor: pointer;
 }
 
-.tag-search-item:hover {
-  background: var(--surface-2);
+/* The hover state is guarded: on a touch screen :hover sticks after a tap,
+   so the option the user just tapped would stay highlighted as if it were
+   still under the pointer. The keyboard highlight (.is-active) is what marks
+   the option that Enter would apply, and it is styled separately below. */
+@media (hover: hover) {
+  .tag-search-item:hover {
+    background: var(--surface-2);
+  }
 }
 
 .tag-search-item.is-active {
   background: rgba(217, 119, 6, 0.15);
   color: var(--text);
+  /* The keyboard highlight has to read as "this is the one Enter applies",
+     so it carries a mark of its own rather than relying on a background
+     tint that a hover can overwrite. */
+  box-shadow: inset 2px 0 0 var(--primary);
 }
 
 /* "Add <what you typed>" — the offer to create a tag that does not exist. */
@@ -1196,6 +1210,32 @@ select[multiple] {
 .tag-search-prompt strong {
   color: var(--text);
   font-weight: 600;
+}
+
+/* On a touch screen the tag results are tapped, so they have to be big
+   enough to hit without aiming. The rule is scoped to coarse pointers, so
+   the desktop density is untouched. */
+@media (pointer: coarse) {
+  .tag-search-item {
+    /* 44px is the smallest hit area that is reliably tappable. */
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    padding: 0.5rem 0.6rem;
+  }
+
+  /* The list grows with the options, so roughly four to six results stay
+     visible without the list needing to scroll to be usable. */
+  .tag-search-list {
+    max-height: 16rem;
+  }
+
+  .tag-search-input {
+    /* The field is the other half of the control, so it gets the same
+       treatment as the options below it. */
+    min-height: 44px;
+    font-size: 1rem;
+  }
 }
 
 /* In the edit modal the search sits in the form body, so it needs a little
@@ -1358,6 +1398,47 @@ select[multiple] {
 
 .item-aside .tags {
   margin: 0.75rem 0;
+}
+
+/* The item detail page's tag editor: the item's tags, a search field, and
+   the button that writes them. */
+.item-aside .detail-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.item-aside .detail-tags .tags-picker .chip input {
+  display: inline;
+  accent-color: var(--primary);
+}
+
+.item-aside .detail-tags .btn-small {
+  align-self: flex-start;
+}
+
+/* The chip that shows the active tag filter. The remove button sits inside
+   the chip, so the chip needs to be a flex row rather than an inline block. */
+#f-tag-filter .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+#f-tag-filter .icon-btn {
+  padding: 0 0.3rem;
+  font-size: 0.9rem;
+  line-height: 1;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+#f-tag-filter .icon-btn:hover {
+  color: var(--text);
 }
 
 .item-aside .item-actions {
@@ -1532,8 +1613,29 @@ select[multiple] {
   display: none;
 }
 
-.tags-picker .chip:hover input {
-  display: inline;
+/* The checkbox is revealed on hover, but only where there is a pointer to
+   hover with. On a touch screen the checkbox is always shown (see the coarse
+   pointer block below). */
+@media (hover: hover) {
+  .tags-picker .chip:hover input {
+    display: inline;
+  }
+}
+
+/* A chip in a picker is a label wrapping a checkbox, so the label is what the
+   user taps. On a touch screen it needs room to be hit, and the checkbox has
+   to stay visible — it is the only sign of whether the tag is applied. */
+@media (pointer: coarse) {
+  .tags-picker .chip {
+    min-height: 40px;
+    padding: 0.35rem 0.75rem;
+  }
+
+  /* The hover rule above reveals the checkbox on pointer devices. A touch
+     screen never hovers, so the checkbox is always shown there instead. */
+  .tags-picker .chip input {
+    display: inline;
+  }
 }
 
 /* The edit modal's picker is a short list — the item's own tags and the
@@ -1588,11 +1690,15 @@ select[multiple] {
     opacity var(--t-fast) var(--ease-out);
 }
 
-.tag-suggestions .chip:hover {
-  background: var(--surface-2);
-  border-color: var(--primary);
-  color: var(--text);
-  opacity: 1;
+/* Guarded: :hover sticks after a tap on a touch screen, which would leave a
+   suggestion looking selected even though it is not. */
+@media (hover: hover) {
+  .tag-suggestions .chip:hover {
+    background: var(--surface-2);
+    border-color: var(--primary);
+    color: var(--text);
+    opacity: 1;
+  }
 }
 
 .tag-suggestions .chip[aria-pressed="true"],
