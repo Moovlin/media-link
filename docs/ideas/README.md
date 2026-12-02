@@ -31,6 +31,7 @@ separate file with its own goal, shape, open questions and rough size.
 |---|---|
 | iOS app, widget and share sheet | [long-term/ios-app.md](long-term/ios-app.md) |
 | Home Assistant integration | [long-term/home-assistant.md](long-term/home-assistant.md) |
+| Multi-tenant product | [long-term/multi-tenant-product.md](long-term/multi-tenant-product.md) |
 
 ## Ordering and dependencies
 
@@ -74,6 +75,19 @@ dedupe and item creation from a poll — so it is the next medium-term idea that
 can build on a finished one rather than from scratch. **Private feed scraping**
 remains the separate home for per-feed authentication headers; the public-feed
 poller deliberately did not grow them.
+
+**Multi-tenant product** is the umbrella for the long-term ideas and the only
+one with a hard ordering inside it. It is not a feature that can be dropped in
+later: `tags.name` and `feeds.url` are globally `UNIQUE`, the change token is
+global by design, and every `Store` method looks up by ID alone, so the
+isolation work has to land before there is a second customer to leak to. It
+depends on two medium-term ideas — **timestamp ordering** (fixed-width
+timestamps, needed before a per-tenant `MAX(updated_at)` change token can be
+correct) and **private feed scraping** (per-feed credentials, which become a
+liability question once the credentials belong to a paying customer). It is
+also what makes **iOS app** realistic: a native client needs a stable,
+multi-account API surface, and it is what would finally force token scopes to
+be enforced.
 
 ## Conventions used in these files
 

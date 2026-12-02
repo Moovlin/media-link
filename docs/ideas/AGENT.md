@@ -13,7 +13,7 @@ open questions that need a decision, and a rough size.
   monitoring, notifications (implemented, webhook channel), private feed
   scraping, timestamp ordering.
 - `long-term/` — condensed. iOS app/widget/share sheet, Home Assistant
-  integration.
+  integration, multi-tenant product.
 
 An implemented spec carries a `**Status:**` line near the top (right after
 `**Rough size:**`) saying what was built, and ends with a `## What was built`
