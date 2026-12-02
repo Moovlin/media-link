@@ -1,17 +1,16 @@
-# No "# syntax=docker/dockerfile:1" directive here on purpose.
+# Media Link container image.
 #
-# Aiven Runtime's builder rejects it with
+# Keep this file shaped like the Containerfiles in Aiven's own Runtime examples
+# (aiven-runtime-temporal, aiven-runtime-metabase, aiven-runtime-streamlit):
+#   - the first FROM comes immediately after the leading comments, with no
+#     blank line in between
+#   - every base image is pulled from docker.io
+#   - no VOLUME instruction
+# Aiven Runtime's builder is stricter than BuildKit and rejected earlier
+# versions of this file with
 #   Error: reading multiple stages: stage 1 requires a FROM instruction ("")
-# because it cannot pull the pinned frontend image, so the first stage parses
-# as empty. Every construct below (multi-stage build, COPY --from, COPY
-# --chown, a global ARG) works with the classic frontend, so the directive is
-# not needed. Re-adding it breaks the Aiven build.
-#
-# Aiven requires the file to start with a FROM instruction, allowing only
-# comments and global ARG instructions before it.
-
+# so do not reformat the header or reintroduce a "# syntax=" directive.
 FROM golang:1.25-alpine AS build
-
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -26,10 +25,15 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # Pre-create the data directory with the nonroot UID used by the final image.
 RUN mkdir -p /out/data && touch /out/data/.keep
 
-FROM gcr.io/distroless/static-debian12:nonroot
-
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates
+# Drop privileges: the distroless "nonroot" image used previously is hosted on
+# gcr.io, which Aiven's builder does not resolve. Alpine from docker.io does,
+# and the nonroot user is created explicitly instead.
+RUN addgroup -S -g 65532 medialink && adduser -S -D -u 65532 -G medialink medialink
 COPY --from=build --chown=65532:65532 /out/medialink /usr/local/bin/medialink
 COPY --from=build --chown=65532:65532 /out/data /data
+USER 65532:65532
 
 ENV MEDIALINK_DB_DRIVER=sqlite \
     MEDIALINK_DB_DSN=/data/medialink.db \
@@ -37,7 +41,6 @@ ENV MEDIALINK_DB_DRIVER=sqlite \
 
 WORKDIR /
 EXPOSE 8080
-VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/medialink", "healthcheck"]

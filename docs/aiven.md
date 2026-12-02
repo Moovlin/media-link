@@ -80,6 +80,35 @@ services:
 The application is built from the repository's `Dockerfile` — Aiven never
 deploys a prebuilt image from a registry.
 
+### The Dockerfile has to look like Aiven's examples
+
+Aiven Runtime's builder is stricter than BuildKit. It rejected this project's
+Dockerfile with:
+
+```
+Error: reading multiple stages: stage 1 requires a FROM instruction ("")
+```
+
+The file is now shaped to match the Containerfiles in Aiven's own working
+Runtime examples (`aiven-runtime-temporal`, `aiven-runtime-metabase`,
+`aiven-runtime-streamlit`):
+
+| Rule | Why |
+|---|---|
+| The first `FROM` comes immediately after the leading comments, with **no blank line** in between | Every Aiven example has zero blank lines before the first `FROM`; a blank line there makes the first stage parse as empty |
+| No `# syntax=docker/dockerfile:1` directive | The directive pins a frontend image the builder cannot pull, which also leaves the first stage empty. Nothing in this file needs it — the multi-stage build, `COPY --from`, `COPY --chown` and the global `ARG` all work with the classic frontend |
+| Every base image is pulled from **docker.io** | Aiven's builder does not resolve `gcr.io`. The final stage used to be `gcr.io/distroless/static-debian12:nonroot`; it is now `alpine:3.20` with an explicit nonroot user |
+| No `VOLUME` instruction | Aiven gives the container no persistent filesystem, so the instruction only confuses the scanner |
+
+The `alpine` final stage keeps the same guarantees the distroless image had:
+CA certificates are installed (outbound HTTPS for OIDC discovery and metadata
+fetch works), the process runs as UID 65532, and `/data` is owned by that UID.
+
+> If a build ever fails with `stage 1 requires a FROM instruction ("")`, diff
+> the header of the Dockerfile against the rules above before looking anywhere
+> else — that error means the first stage did not parse, not that the base
+> image is missing.
+
 ### The `postgres` service is a declaration
 
 Aiven does not run the `postgres` service as a container. The `image:` name is a

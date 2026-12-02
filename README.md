@@ -33,7 +33,7 @@ docker compose exec medialink medialink token create --name my-laptop
 curl -H "Authorization: Bearer ml_..." http://localhost:8080/api/v1/items
 ```
 
-The SQLite database lives in the named volume `medialink-data` at `/data/medialink.db`. The final image is distroless and nonroot (UID 65532). The container's `HEALTHCHECK` uses the binary's own `medialink healthcheck` command.
+The SQLite database lives in the named volume `medialink-data` at `/data/medialink.db`. The final image is Alpine-based and runs as nonroot (UID 65532). The container's `HEALTHCHECK` uses the binary's own `medialink healthcheck` command.
 
 To run the binary locally instead:
 

@@ -16,7 +16,8 @@ The `main` package and sole entrypoint of the binary (`main.go`).
   it then prints the scanned/fetched/updated/skip/failure summary. Pacing and
   the network loop live in the package, so this file stays thin.
 - `healthcheck()` does a loopback GET to `/healthz` with a 2s timeout; used by
-  the distroless container's Docker `HEALTHCHECK` (no shell/curl in the image).
+  the container's Docker `HEALTHCHECK` (the binary checks itself, so the image
+  needs no curl).
 - `newLogger()` configures `slog` from `LOG_LEVEL` / `LOG_FORMAT`.
 
 `Version` for `/version` is injected here indirectly through
