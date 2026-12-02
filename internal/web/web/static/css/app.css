@@ -1040,21 +1040,6 @@ select[multiple] {
   flex-wrap: wrap;
 }
 
-.item-card .url {
-  color: var(--muted);
-  font-size: 0.9rem;
-  word-break: break-word;
-  margin-top: 0.4rem;
-}
-
-.item-card .url a {
-  color: var(--muted);
-}
-
-.item-card .url a:hover {
-  color: var(--primary);
-}
-
 .item-card .description {
   color: var(--text);
   font-size: 0.92rem;

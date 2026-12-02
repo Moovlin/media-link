@@ -140,6 +140,22 @@
     });
   }
   function val(id) { var el = document.getElementById(id); return el ? el.value : ""; }
+  // humanTime renders a stored RFC3339 timestamp in the viewer's local time.
+  // An empty value gives "" (it is not "Never", which is a feeds-only word),
+  // and an unparseable one is shown verbatim rather than as "Invalid Date".
+  // Fractional seconds are trimmed to milliseconds because some engines
+  // (older Safari) reject the nanosecond precision the Go server emits.
+  function humanTime(value) {
+    if (value === undefined || value === null || value === "") return "";
+    var raw = String(value);
+    var d = new Date(raw.replace(/(\.\d{3})\d+/, "$1"));
+    if (isNaN(d.getTime())) return raw;
+    try {
+      return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    } catch (e) {
+      return d.toLocaleString();
+    }
+  }
   // multi collects the values of a multi-valued control. It handles both
   // shapes the UI uses: a <select multiple> (whose options carry the value)
   // and a group of checkboxes (the tag picker). Reading only options meant
@@ -1870,12 +1886,11 @@
       // same state the Queue button below settles into.
       (item.queued ? '<span class="badge queued">Queued</span>' : '') +
       starsHTML(item.rating) +
-      '<span class="muted">' + esc(item.created_at) + '</span>' +
+      '<time class="muted" datetime="' + esc(item.created_at) + '" title="' + esc(item.created_at) + '">' + esc(humanTime(item.created_at)) + '</time>' +
       "</div></div>" +
       (tags.length ? '<div class="row tags">' + tags.map(function (t) {
         return '<span class="chip" data-tag="' + esc(t) + '" title="Filter by tag">' + esc(t) + '</span>';
-      }).join("") + "</div>" : "") +
-      (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : ""),
+      }).join("") + "</div>" : ""),
       item.description ? '<div class="description">' + esc(item.description) + "</div>" : "",
       '<div class="item-actions">' +
       // The card and the detail page draw the same control through one
@@ -2069,7 +2084,7 @@
       // The detail page marks a queued item the same way a card does.
       (item.queued ? '<span class="badge queued">Queued</span>' : '') +
       starsHTML(item.rating) +
-      '<span class="muted">' + esc(item.created_at) + '</span>' +
+      '<time class="muted" datetime="' + esc(item.created_at) + '" title="' + esc(item.created_at) + '">' + esc(humanTime(item.created_at)) + '</time>' +
       '</div>' +
       // The tag editor. It carries the scope "d", which is what the tag
       // search looks up: the picker, the input, the results list and the
@@ -3736,9 +3751,8 @@
       title +
       '<div class="meta"><div class="row">' +
       '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
-      '<span class="muted">' + esc(item.created_at) + '</span>' +
+      '<time class="muted" datetime="' + esc(item.created_at) + '" title="' + esc(item.created_at) + '">' + esc(humanTime(item.created_at)) + '</time>' +
       "</div></div>" +
-      (item.url ? '<div class="url"><a href="' + esc(item.url) + '" target="_blank" rel="noopener">' + esc(item.url) + '</a></div>' : "") +
       '<div class="inbox-tags">' +
       '<span class="inbox-tags-label">Tags</span>' +
       // The picker holds the item's current tags and the recommended ones.
