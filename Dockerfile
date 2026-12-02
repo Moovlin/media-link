@@ -1,4 +1,14 @@
-# syntax=docker/dockerfile:1
+# No "# syntax=docker/dockerfile:1" directive here on purpose.
+#
+# Aiven Runtime's builder rejects it with
+#   Error: reading multiple stages: stage 1 requires a FROM instruction ("")
+# because it cannot pull the pinned frontend image, so the first stage parses
+# as empty. Every construct below (multi-stage build, COPY --from, COPY
+# --chown, a global ARG) works with the classic frontend, so the directive is
+# not needed. Re-adding it breaks the Aiven build.
+#
+# Aiven requires the file to start with a FROM instruction, allowing only
+# comments and global ARG instructions before it.
 
 FROM golang:1.25-alpine AS build
 
