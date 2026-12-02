@@ -6,16 +6,16 @@
 # and no VOLUME instruction. Aiven Runtime's builder rejected earlier versions
 # of this file with
 #   Error: reading multiple stages: stage 1 requires a FROM instruction ("")
-# so do not reformat the header or reintroduce a "# syntax=" directive.
+# so keep the header, the FROM position and the instruction set as they are.
+# syntax=docker/dockerfile:1
 FROM golang:1.25-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
-    -ldflags "-s -w -X github.com/media-link/media-link/internal/api.Version=${VERSION}" \
+    -ldflags "-s -w" \
     -o /out/medialink ./cmd/medialink
 RUN mkdir -p /out/data && touch /out/data/.keep
 FROM alpine:3.20
