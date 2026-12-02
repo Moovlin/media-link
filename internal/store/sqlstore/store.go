@@ -881,14 +881,13 @@ func (s *SQLStore) Stats(ctx context.Context) (*model.Stats, error) {
 	}
 
 	now := time.Now().UTC()
-	if err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM media_items WHERE created_at >= ?", timeString(now.AddDate(0, 0, -7)),
-	).Scan(&stats.AddedLast7Days); err != nil {
+	// The placeholder must go through the dialect: SQLite wants '?', Postgres
+	// wants '$n' and rejects the untranslated form with SQLSTATE 42601.
+	addedSince := s.dialect.Query("SELECT COUNT(*) FROM media_items WHERE created_at >= ?")
+	if err := s.db.QueryRowContext(ctx, addedSince, timeString(now.AddDate(0, 0, -7))).Scan(&stats.AddedLast7Days); err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM media_items WHERE created_at >= ?", timeString(now.AddDate(0, 0, -30)),
-	).Scan(&stats.AddedLast30Day); err != nil {
+	if err := s.db.QueryRowContext(ctx, addedSince, timeString(now.AddDate(0, 0, -30))).Scan(&stats.AddedLast30Day); err != nil {
 		return nil, err
 	}
 	return stats, nil

@@ -9,7 +9,9 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 
 - `cmd/medialink/` — CLI entrypoint (`serve`, `migrate`, `token`, `re-enrich`,
   `healthcheck`).
-- `internal/config/` — `MEDIALINK_*` environment parsing, validation, DSN assembly.
+- `internal/config/` — `MEDIALINK_*` environment parsing, validation, DSN
+  assembly; the Postgres URL also falls back to a platform-injected
+  `DATABASE_URL`.
 - `internal/model/` — domain types shared by all layers.
 - `internal/auth/` — principal, token generation/hashing, auth middleware
   (token, OIDC session cookie, trusted proxy), optional auth and CSRF guard.
@@ -53,8 +55,9 @@ binary in `bin/`) stays where it is; the rule covers temporary usage only.
 - Module path is `github.com/media-link/media-link`; Go 1.25; dependencies are
   `google/uuid`, `pgx/v5`, `x/net`, `modernc.org/sqlite`, `coreos/go-oidc/v3`
   and `golang.org/x/oauth2`.
-- Configuration is exclusively via `MEDIALINK_` env vars — see
-  `internal/config/config.go` and the README for the full list.
+- Configuration is via `MEDIALINK_` env vars — see
+  `internal/config/config.go` and the README for the full list. The Postgres
+  URL additionally falls back to the platform-standard `DATABASE_URL`.
 - All persistence goes through the `store.Store` interface; SQL is written once
   in `sqlstore` and adapted by `store.Dialect` (`?` → `$n` for Postgres).
 - Handlers depend only on `auth.Principal` in the request context, not on a
@@ -63,7 +66,9 @@ binary in `bin/`) stays where it is; the rule covers temporary usage only.
 - Auth strategies are `token`, `oidc` (Pocket ID) and `proxy`; API tokens remain
   valid alongside OIDC sessions.
 - Deployment: `compose.yaml` (default), `compose.postgres.yaml` (opt-in
-  Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher); docs in
-  `README.md` / `PLAN.md` / `PLAN_WEBUI.md`; passkey/OIDC setup, security and
-  verification in `docs/auth.md`; feature ideas in `docs/ideas/` (one file per
-  idea, grouped by time window); secret-free env template in `.env.example`.
+  Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher),
+  `compose.aiven.yaml` (Aiven Runtime: app + managed Postgres, no persistent
+  volume); docs in `README.md` / `PLAN.md` / `PLAN_WEBUI.md`; passkey/OIDC
+  setup, security and verification in `docs/auth.md`; Aiven deploy guide in
+  `docs/aiven.md`; feature ideas in `docs/ideas/` (one file per idea, grouped
+  by time window); secret-free env template in `.env.example`.

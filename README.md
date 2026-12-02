@@ -430,7 +430,7 @@ counts: once an entry has been consumed the item loses its mark again.
 
 | Variable | Default | Description |
 |---|---|---|
-| `PG_URL` | — | Full provider connection URL (`postgres://...` or `postgresql://...`) |
+| `PG_URL` | — | Full provider connection URL (`postgres://...` or `postgresql://...`); falls back to `DATABASE_URL` when unset |
 | `PG_HOST` | — | Host (required when no URL) |
 | `PG_PORT` | `5432` | Port |
 | `PG_DATABASE` | — | Database name (required when no URL) |
@@ -461,6 +461,17 @@ docker compose up -d --build
 ```
 
 The same works with discrete `MEDIALINK_PG_HOST` / `PG_DATABASE` / `PG_USER` / `PG_PASSWORD` variables. TLS is required by default; set `sslmode=disable` only for a trusted local network.
+
+When `PG_URL` is unset, the app also accepts the platform-standard `DATABASE_URL`
+variable, which is what Aiven Runtime injects for an integrated PostgreSQL
+service. `PG_URL` always wins when both are set.
+
+### Aiven Runtime
+
+`compose.aiven.yaml` deploys Media Link to [Aiven Runtime](https://aiven.io/docs/products/runtime):
+the app plus a managed PostgreSQL service, with no persistent container volume
+(Popgres is therefore required there). See [docs/aiven.md](docs/aiven.md) for the
+deploy flow, environment variables and custom-domain setup.
 
 ## Cloudflare Tunnel and Pocket ID
 

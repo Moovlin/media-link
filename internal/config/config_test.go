@@ -557,3 +557,96 @@ func TestQueueMarkDoneEnabled(t *testing.T) {
 		t.Fatal("QueueMarkDone should be true when MEDIALINK_QUEUE_MARK_DONE=true")
 	}
 }
+
+// clearDatabaseURL truly unsets DATABASE_URL and restores it afterwards.
+//
+// The URL fallback must be absent for the "neither set" case, so an empty
+// value would not be enough: the surrounding shell may define it.
+func clearDatabaseURL(t *testing.T) {
+	t.Helper()
+	previous, had := os.LookupEnv("DATABASE_URL")
+	if err := os.Unsetenv("DATABASE_URL"); err != nil {
+		t.Fatalf("unset DATABASE_URL: %v", err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv("DATABASE_URL", previous)
+		} else {
+			_ = os.Unsetenv("DATABASE_URL")
+		}
+	})
+}
+
+func TestPGURLPrefersAppConfigOverDatabaseURL(t *testing.T) {
+	clearPGEnv(t)
+	clearDatabaseURL(t)
+	t.Setenv("MEDIALINK_PG_URL", "postgresql://app:apppass@app.example:5432/appdb")
+	t.Setenv("DATABASE_URL", "postgresql://platform:platformpass@platform.example:12345/platformdb")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PGURL != "postgresql://app:apppass@app.example:5432/appdb" {
+		t.Fatalf("PGURL = %q, want the MEDIALINK_PG_URL value", cfg.PGURL)
+	}
+}
+
+func TestPGURLFallsBackToDatabaseURL(t *testing.T) {
+	clearPGEnv(t)
+	clearDatabaseURL(t)
+	url := "postgresql://avnadmin:secret@pg.example.com:12345/media?sslmode=require"
+	t.Setenv("DATABASE_URL", url)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PGURL != url {
+		t.Fatalf("PGURL = %q, want %q", cfg.PGURL, url)
+	}
+}
+
+func TestPGURLEmptyWithoutEitherSource(t *testing.T) {
+	clearPGEnv(t)
+	clearDatabaseURL(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PGURL != "" {
+		t.Fatalf("PGURL = %q, want empty", cfg.PGURL)
+	}
+}
+
+func TestDatabaseURLKeepsComponentsWhilePGUserOverrides(t *testing.T) {
+	clearPGEnv(t)
+	clearDatabaseURL(t)
+	t.Setenv("MEDIALINK_DB_DRIVER", "postgres")
+	t.Setenv("DATABASE_URL", "postgresql://avnadmin:secret@pg.example.com:12345/media?sslmode=require")
+	t.Setenv("MEDIALINK_PG_USER", "media")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	dsn, err := cfg.PostgresDSN()
+	if err != nil {
+		t.Fatalf("PostgresDSN: %v", err)
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse DSN: %v", err)
+	}
+	if parsed.User.Username() != "media" || parsed.Hostname() != "pg.example.com" || parsed.Port() != "12345" {
+		t.Fatalf("override result = %s", dsn)
+	}
+	password, ok := parsed.User.Password()
+	if !ok || password != "secret" {
+		t.Fatalf("password not preserved from DATABASE_URL: %q %v", password, ok)
+	}
+	if parsed.Path != "/media" || parsed.Query().Get("sslmode") != "require" {
+		t.Fatalf("URL fields lost: %s", dsn)
+	}
+}

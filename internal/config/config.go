@@ -87,7 +87,7 @@ func Load() (*Config, error) {
 		Host:                   envStr("HOST", "0.0.0.0"),
 		DBDriver:               strings.ToLower(envStr("DB_DRIVER", "sqlite")),
 		DBDSN:                  envStr("DB_DSN", "data/medialink.db"),
-		PGURL:                  envStr("PG_URL", ""),
+		PGURL:                  pgURL(),
 		PGHost:                 envStr("PG_HOST", ""),
 		PGPort:                 envStr("PG_PORT", ""),
 		PGDatabase:             envStr("PG_DATABASE", ""),
@@ -506,6 +506,25 @@ func RedactDSN(dsn string) string {
 		}
 	}
 	return u.String()
+}
+
+// pgURL resolves the Postgres connection URL. MEDIALINK_PG_URL is explicit app
+// config and always wins; DATABASE_URL is the fallback used by platforms that
+// inject it for a bound PostgreSQL service (e.g. Aiven Runtime). An empty
+// value counts as unset, matching the check in Load.
+func pgURL() string {
+	if v := envStr("PG_URL", ""); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return envRaw("DATABASE_URL")
+}
+
+// envRaw reads a non-prefixed environment variable. It exists for
+// platform-injected convention variables such as DATABASE_URL; app config is
+// read through the MEDIALINK_-prefixed helpers below.
+func envRaw(name string) string {
+	v, _ := os.LookupEnv(name)
+	return v
 }
 
 func envStr(name, def string) string {

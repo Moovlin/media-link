@@ -1,0 +1,78 @@
+# Media Link on Aiven Runtime.
+#
+# Aiven Runtime discovers manifests by filename; compose.aiven.yaml is the
+# dedicated Aiven manifest so that the default compose.yaml (SQLite + Pocket ID
+# + Cloudflare Tunnel sidecars) is NOT deployed here.
+#
+# This file must contain ONLY two services:
+#   - medialink  the application, built from ./Dockerfile (Aiven never deploys
+#                this app from a prebuilt image)
+#   - postgres   an Aiven-managed PostgreSQL service, created from the
+#                recognized image name below
+# Pocket ID and Cloudflare Tunnel are deliberately absent: Pocket ID stays your
+# existing https://auth.oonraid.com instance, and TLS/ingress is handled by
+# Aiven's edge instead of a tunnel.
+#
+# Aiven Runtime gives the app no persistent container filesystem, so Postgres
+# (reachable through Aiven's service integration) is mandatory here. The
+# DATABASE_URL that Aiven injects must be present at deploy time; it has no
+# default on purpose, so a missing value fails loudly instead of silently
+# falling back to SQLite.
+#
+# Full walkthrough (custom domain, OIDC client, secrets): docs/aiven.md
+services:
+  medialink:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+    environment:
+      MEDIALINK_PORT: "8080"
+      MEDIALINK_LOG_LEVEL: ${MEDIALINK_LOG_LEVEL:-info}
+      MEDIALINK_LOG_FORMAT: json
+      # Postgres via Aiven service integration: DATABASE_URL is injected by
+      # Aiven because of the depends_on edge above.
+      MEDIALINK_DB_DRIVER: postgres
+      MEDIALINK_DB_DSN: ""
+      MEDIALINK_PG_URL: ${DATABASE_URL}
+      MEDIALINK_PG_SSLMODE: require
+      # Pocket ID OIDC (not Aiven edge auth). proxy is intentionally omitted so
+      # no MEDIALINK_TRUSTED_PROXIES configuration is required.
+      MEDIALINK_AUTH_STRATEGIES: token,oidc
+      MEDIALINK_OIDC_ISSUER: https://auth.oonraid.com
+      MEDIALINK_OIDC_CLIENT_ID: ${MEDIALINK_OIDC_CLIENT_ID}
+      MEDIALINK_OIDC_CLIENT_SECRET: ${MEDIALINK_OIDC_CLIENT_SECRET}
+      MEDIALINK_OIDC_REDIRECT_URL: https://media.oonraid.com/auth/oidc/callback
+      MEDIALINK_OIDC_SCOPES: "openid,profile,email"
+      MEDIALINK_SESSION_COOKIE_NAME: ml_session
+      MEDIALINK_SESSION_DURATION: 24h
+      # TLS terminates at the Aiven edge; the container is reached over HTTP.
+      MEDIALINK_SESSION_SECURE: "true"
+      MEDIALINK_SESSION_SAMESITE: lax
+      MEDIALINK_STATS_PUBLIC: ${MEDIALINK_STATS_PUBLIC:-false}
+      # Behaviour that matters on Aiven.
+      MEDIALINK_METADATA_FETCH_ENABLED: ${MEDIALINK_METADATA_FETCH_ENABLED:-true}
+      MEDIALINK_NOTIFY_ENABLED: ${MEDIALINK_NOTIFY_ENABLED:-false}
+      MEDIALINK_NOTIFY_THRESHOLD: ${MEDIALINK_NOTIFY_THRESHOLD:-20}
+      MEDIALINK_NOTIFY_WEBHOOK_URL: ${MEDIALINK_NOTIFY_WEBHOOK_URL}
+      MEDIALINK_NOTIFY_COOLDOWN: ${MEDIALINK_NOTIFY_COOLDOWN:-1h}
+      MEDIALINK_NOTIFY_CHECK_INTERVAL: ${MEDIALINK_NOTIFY_CHECK_INTERVAL:-5m}
+      MEDIALINK_NOTIFY_TIMEOUT: ${MEDIALINK_NOTIFY_TIMEOUT:-10s}
+      MEDIALINK_FEED_ENABLED: ${MEDIALINK_FEED_ENABLED:-false}
+      MEDIALINK_FEED_INTERVAL: ${MEDIALINK_FEED_INTERVAL:-30m}
+      MEDIALINK_FEED_FETCH_TIMEOUT: ${MEDIALINK_FEED_FETCH_TIMEOUT:-15s}
+      MEDIALINK_FEED_MAX_BODY_BYTES: ${MEDIALINK_FEED_MAX_BODY_BYTES:-4194304}
+      MEDIALINK_FEED_MAX_ENTRIES: ${MEDIALINK_FEED_MAX_ENTRIES:-50}
+      MEDIALINK_FEED_INBOX_TAG: ${MEDIALINK_FEED_INBOX_TAG:-inbox}
+      MEDIALINK_QUEUE_MARK_DONE: ${MEDIALINK_QUEUE_MARK_DONE:-false}
+
+  postgres:
+    # Aiven recognizes this image and creates an Aiven PostgreSQL service from
+    # it; the version here is ignored (Aiven uses the latest stable and you can
+    # change it in the console afterwards).
+    image: postgres:15

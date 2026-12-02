@@ -3,10 +3,12 @@ package sqlstore_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2234,4 +2236,168 @@ func TestQueueChangeTokenMoves(t *testing.T) {
 		t.Fatalf("delete entry: %v", err)
 	}
 	assertMoved(t, st, current, "DeleteQueueEntry")
+}
+
+// TestStatsCountsItemsAddedRecently pins the values of the two "added in the
+// last N days" COUNTs in Stats, and that the queries still run under both
+// dialects. SQLite accepts the Postgres "$1" form (a positional parameter with
+// explicit index 1), so the postgres subtest runs on a plain SQLite file — no
+// live server needed. Which placeholder the statement actually carries is
+// pinned separately by TestStatsQueriesUseDialectPlaceholders.
+func TestStatsCountsItemsAddedRecently(t *testing.T) {
+
+	for _, tc := range []struct {
+		name    string
+		dialect store.Dialect
+	}{
+		{name: "sqlite", dialect: store.SQLite},
+		{name: "postgres", dialect: store.Postgres},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := sqlite.Open(filepath.Join(syncStoreTempDir(t), "stats.db"))
+			if err != nil {
+				t.Fatalf("open sqlite: %v", err)
+			}
+			// The schema always comes from the SQLite migration set: this is a
+			// SQLite file that only borrows the Postgres placeholder syntax.
+			if err := store.Migrate(ctx, db, store.SQLite, nil); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			st := sqlstore.New(db, tc.dialect)
+			t.Cleanup(func() { _ = st.Close() })
+
+			now := time.Now().UTC()
+			for _, age := range []int{1, 20, 60} {
+				item := sampleItem(fmt.Sprintf("added-%dd-ago", age))
+				item.CreatedAt = now.AddDate(0, 0, -age).Format(time.RFC3339Nano)
+				if err := st.CreateItem(ctx, item); err != nil {
+					t.Fatalf("create item %d days old: %v", age, err)
+				}
+			}
+
+			stats, err := st.Stats(ctx)
+			if err != nil {
+				t.Fatalf("stats: %v", err)
+			}
+			if stats.TotalItems != 3 {
+				t.Errorf("TotalItems = %d, want 3", stats.TotalItems)
+			}
+			if stats.AddedLast7Days != 1 {
+				t.Errorf("AddedLast7Days = %d, want 1", stats.AddedLast7Days)
+			}
+			if stats.AddedLast30Day != 2 {
+				t.Errorf("AddedLast30Day = %d, want 2", stats.AddedLast30Day)
+			}
+		})
+	}
+}
+
+// recordingConnector wraps a driver so a test can see the exact SQL text
+// database/sql hands to it.
+type recordingConnector struct {
+	driver driver.Driver
+	dsn    string
+	mu     sync.Mutex
+	seen   []string
+}
+
+func (c *recordingConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingConn{Conn: conn, connector: c}, nil
+}
+
+func (c *recordingConnector) Driver() driver.Driver { return c.driver }
+
+func (c *recordingConnector) record(query string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = append(c.seen, query)
+}
+
+func (c *recordingConnector) statements() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.seen...)
+}
+
+// recordingConn records every prepared statement. It exposes only driver.Conn,
+// so database/sql cannot take a connection's Queryer/Execer fast path and no
+// statement reaches the engine without being recorded.
+type recordingConn struct {
+	driver.Conn
+	connector *recordingConnector
+}
+
+func (c *recordingConn) Prepare(query string) (driver.Stmt, error) {
+	c.connector.record(query)
+	return c.Conn.Prepare(query)
+}
+
+// TestStatsQueriesUseDialectPlaceholders is the regression test for Stats
+// building its "added in the last N days" COUNTs with a literal '?' instead of
+// routing them through store.Dialect.Query. On SQLite '?' is correct by
+// accident; on Postgres the statement carries no placeholder at all and the
+// driver rejects it with SQLSTATE 42601 ("syntax error at end of input"), which
+// made GET /api/v1/stats return 500.
+//
+// Asserting the counts alone cannot catch this — SQLite runs the untranslated
+// statement happily — so the test pins the SQL text as the driver sees it.
+func TestStatsQueriesUseDialectPlaceholders(t *testing.T) {
+	ctx := context.Background()
+	dsn := filepath.Join(syncStoreTempDir(t), "recorded.db")
+
+	// Only the connection is wrapped: the driver is modernc's SQLite driver
+	// unchanged, so its acceptance of "$1" is the same as in production.
+	base, err := sqlite.Open(dsn)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	recorder := &recordingConnector{driver: base.Driver(), dsn: dsn}
+	if err := base.Close(); err != nil {
+		t.Fatalf("close probe connection: %v", err)
+	}
+
+	db := sql.OpenDB(recorder)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	for _, pragma := range []string{"PRAGMA foreign_keys = ON", "PRAGMA busy_timeout = 5000"} {
+		if _, err := db.Exec(pragma); err != nil {
+			t.Fatalf("%s: %v", pragma, err)
+		}
+	}
+	if err := store.Migrate(ctx, db, store.SQLite, nil); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	st := sqlstore.New(db, store.Postgres)
+	t.Cleanup(func() { _ = st.Close() })
+
+	if err := st.CreateItem(ctx, sampleItem("recent")); err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+	if _, err := st.Stats(ctx); err != nil {
+		// This is the failure the bug produced on Postgres.
+		t.Fatalf("stats under the postgres dialect: %v", err)
+	}
+
+	var since []string
+	for _, query := range recorder.statements() {
+		if strings.Contains(query, "created_at >=") {
+			since = append(since, query)
+		}
+	}
+	if len(since) < 2 {
+		t.Fatalf("Stats issued %d created_at >= statements, want at least 2: %q", len(since), since)
+	}
+	for _, query := range since {
+		if strings.Contains(query, "?") {
+			t.Errorf("statement %q kept its '?' placeholder; Postgres rejects that with SQLSTATE 42601", query)
+		}
+		if strings.Count(query, "$1") != 1 {
+			t.Errorf("statement %q does not bind its timestamp as $1", query)
+		}
+	}
 }
