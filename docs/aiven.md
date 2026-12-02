@@ -61,9 +61,7 @@ The manifest contains exactly two services:
 ```yaml
 services:
   medialink:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     ports:
       - "8080:8080"
     depends_on:
@@ -99,6 +97,7 @@ Runtime examples (`aiven-runtime-temporal`, `aiven-runtime-metabase`,
 | No `# syntax=docker/dockerfile:1` directive | The directive pins a frontend image the builder cannot pull, which also leaves the first stage empty. Nothing in this file needs it — the multi-stage build, `COPY --from`, `COPY --chown` and the global `ARG` all work with the classic frontend |
 | Every base image is pulled from **docker.io** | Aiven's builder does not resolve `gcr.io`. The final stage used to be `gcr.io/distroless/static-debian12:nonroot`; it is now `alpine:3.20` with an explicit nonroot user |
 | No `VOLUME` instruction | Aiven gives the container no persistent filesystem, so the instruction only confuses the scanner |
+| `build: .` in the compose file, with **no `build.args`** | Aiven's compose documentation never mentions `build.args`, and none of Aiven's examples use one. `build: .` resolves to `context: .` plus `dockerfile: Dockerfile`, which is exactly what Aiven's own examples produce |
 
 The `alpine` final stage keeps the same guarantees the distroless image had:
 CA certificates are installed (outbound HTTPS for OIDC discovery and metadata
@@ -108,6 +107,10 @@ fetch works), the process runs as UID 65532, and `/data` is owned by that UID.
 > the header of the Dockerfile against the rules above before looking anywhere
 > else — that error means the first stage did not parse, not that the base
 > image is missing.
+>
+> Aiven also recognises `Dockerfile.*` and `*.dockerfile` as Containerfiles, so
+> keep exactly one Dockerfile in the repository — a leftover probe file would
+> give the scanner a second candidate to choose from.
 
 ### The `postgres` service is a declaration
 

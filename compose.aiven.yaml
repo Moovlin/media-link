@@ -22,11 +22,7 @@
 # Full walkthrough (custom domain, OIDC client, secrets): docs/aiven.md
 services:
   medialink:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-dev}
+    build: .
     ports:
       - "8080:8080"
     depends_on:
