@@ -2,9 +2,9 @@
 
 **Window:** Short term
 **Rough size:** 2–3 days
-**Status:** Implemented — signals (a) + (b) + (c), weighted support scoring,
-min support 2, cap 4, in both the edit and create modals. See
-[What was built](#what-was-built) at the end.
+**Status:** Implemented — signals (a) + (b) + (c) plus a channel/site-name
+signal, weighted support scoring, min support 2, cap 4, in both the edit and
+create modals. See [What was built](#what-was-built) at the end.
 
 ## Goal
 
@@ -94,7 +94,9 @@ the next reader does not re-derive them.
    at least 2 similar items, counted across all signals, to be suggested.
 4. Should suggestions appear on the create modal too? **Yes.** The create modal
    has no item yet, so the signal there is the typed URL's host plus the
-   selected media type, fetched live as the URL is typed.
+   selected media type, fetched live as the URL is typed. (Later extended to
+   resolve the URL's channel/site name through the metadata fetcher; see
+   [Channel / site-name signal](#channel--site-name-signal-added-later).)
 5. Does accepting a suggestion write immediately, or is it a prefill? **Prefill
    only** — the save path stays the single write.
 
@@ -104,15 +106,25 @@ Signals contribute weighted support to a tag's score:
 
 | Signal | Weight |
 |---|---|
+| Same channel / site name (`metadata["site_name"]`) | 6 |
 | Same URL host | 4 |
 | Same `media_type` | 3 |
 | Shares a tag with the item (co-occurrence) | 2 |
 | Similar wording (Jaccard overlap over title/description/notes tokens) | 1 |
+| Same host but a *different* non-empty channel | 1 (replaces the host weight) |
 
 An item that matches several signals contributes the sum of the applicable
 weights to each tag it carries. Tags are then filtered by the minimum support
 of 2, sorted by score descending and then by name ascending, and capped at 4.
 A tag the item already carries is never suggested.
+
+The channel signal is the strongest single signal, so a same-channel item beats
+a same-host item (6 > 4). It is additive: a same-channel item on the same host
+with the same media type earns 6 + 4 + 3 = 13, while a different-channel item
+on that host earns only 1 + 3 = 4. The demotion keeps common tags across all of
+one site's items discoverable while ranking the same channel's tags first. A
+same-host item with *no* channel is not a conflict and keeps the full host
+weight; only a different, non-empty channel is demoted.
 
 ## Notes from the codebase
 
@@ -154,6 +166,41 @@ All three similarity signals, with the decisions above.
   same chip picker the edit modal uses, so a suggestion can be accepted with
   one click there too. The create suggestions are fetched live from the typed
   URL's host and the selected media type.
+
+### Channel / site-name signal (added later)
+
+The original implementation treated every YouTube video alike, because the host
+signal only knows `youtube.com`. `metadata["site_name"]` was already stored —
+`"<Author> on YouTube"` from the oEmbed `author_name` for YouTube, or
+`og:site_name` / `twitter:domain` elsewhere — so it is now a first-class signal
+with no new column, migration or backfill.
+
+- **Ranking.** Same channel weighs 6, above same host (4). A same-host item
+  from a different non-empty channel is demoted to 1 instead of 4, so it still
+  contributes but ranks below same-channel and channel-less items. See the
+  table above.
+- **Portability.** The channel lives inside the `metadata` JSON TEXT column.
+  Postgres has no `json_extract`, so the candidate query uses a portable `LIKE`
+  prefilter and re-checks the real top-level `site_name` in Go with
+  `strings.EqualFold`. The LIKE arm is only a prefilter: it may also hit a
+  nested `site_name` key, and the Go check is what awards the weight.
+- **Case folding.** SQLite's `LOWER` folds ASCII only; Postgres's folds full
+  Unicode. An ASCII site name therefore uses a lowercased value pattern (both
+  engines agree), while a non-ASCII one matches only the `"site_name"` key and
+  leaves the comparison to Go. This keeps SQLite and Postgres selecting the
+  same rows.
+- **Create modal.** `GET /api/v1/tag-suggestions?url=&type=` resolves the typed
+  URL's channel through the metadata fetcher before scoring. The fetch is best
+  effort and honours `MEDIALINK_METADATA_FETCH_ENABLED`; a failure, timeout or
+  disabled fetcher degrades to host/type-only scoring and still answers `200`.
+  The endpoint deliberately does not consume the metadata rate limit, because a
+  `429` would break suggestions.
+- **Edit modal.** No handler change: the stored item already carries
+  `site_name` when metadata was fetched on create or on demand. Items saved
+  without metadata have no channel and keep the previous host/type behaviour.
+- **Semantics.** For YouTube this is a genuine per-channel signal; for other
+  sites it is a site-wide name, which is still finer than the host. The weight
+  is the same for both and no provider is special-cased.
 
 ### Notes for the next idea
 

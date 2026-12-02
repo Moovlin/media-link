@@ -9,7 +9,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - An inbox page (`/inbox`): a queue of items tagged `inbox`, oldest first, with inline tag editing that advances card by card and a review panel that can revert the changes
 - A queue page (`/queue`): an ordered watch queue worked through one item at a time, with the current item embedded, a reorderable "Up next" list and a restorable consumed history
 - Item cards mark the items that are already in the queue, so the queue state is visible without opening the queue page
-- Tag suggestions in the create and edit modals, derived from the tags of similar items
+- Tag suggestions in the create and edit modals, derived from the tags of similar items — weighted by channel/site name (e.g. the YouTube channel), then URL host, media type, shared tags and wording
 - On-demand metadata enrichment via OpenGraph/Twitter cards and YouTube oEmbed (no API key required)
 - Optional fetch-on-create
 - Statistics endpoint with counts by type/status/tag, average rating and recent additions
@@ -221,6 +221,38 @@ medialink token revoke ml_a1b2c3   # prefix or full ID
 ```
 
 For containers: `docker compose exec medialink medialink token create --name ...`.
+
+## Re-enriching existing metadata
+
+The tag-suggestion scorer uses `metadata["site_name"]` — for YouTube the channel
+name from oEmbed (`"<Channel> on YouTube"`) — as its strongest similarity
+signal. Enrichment on create is off by default
+(`MEDIALINK_METADATA_FETCH_ON_CREATE=false`), so items saved before it was
+enabled have no channel. This command walks the library, re-fetches the missing
+metadata and saves it:
+
+```bash
+medialink re-enrich                 # only items without a site name
+medialink re-enrich --force         # re-fetch every item
+medialink re-enrich --limit 50      # cautious first run
+medialink re-enrich --dry-run       # fetch but write nothing
+medialink re-enrich --overwrite     # replace existing title/description/thumbnail too
+```
+
+Without `--overwrite`, only empty title, description and thumbnail fields are
+filled, so a hand-edited title is kept. A non-empty fetched `site_name` and
+`embed_url` are always stored, and an item still typed `other` adopts the
+suggested media type — exactly the create and metadata-fetch behaviour. Items
+with no URL, and items that already carry a site name (unless `--force`), are
+skipped, which keeps a second run cheap.
+
+The summary reports items scanned, fetched, updated, the number whose media type
+changed, skips, and failures broken down by reason (`blocked/private address`
+for localhost/LAN links, `no metadata`, `timeout`, `upstream error`, ...). A
+bad URL never aborts the run. Requests are paced between fetches, so a large
+library takes a while but does not hammer the upstream host. Metadata fetching
+must be enabled (`MEDIALINK_METADATA_FETCH_ENABLED=true`, the default); the
+command needs no other configuration.
 
 ## Configuration
 
@@ -650,6 +682,7 @@ internal/metadata/        Fetcher, OpenGraph parser, YouTube oEmbed, SSRF checks
 internal/netguard/        Shared SSRF guard used by the metadata and feed fetchers
 internal/model/           Domain types
 internal/oidc/            OIDC client: discovery, PKCE, ID token verification
+internal/reenrich/        Bulk metadata backfill (`medialink re-enrich`)
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
 docs/auth.md              Full passkey/OIDC deployment and verification guide

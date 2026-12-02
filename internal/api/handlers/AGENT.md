@@ -4,8 +4,9 @@ Implementations of the `/api/v1` endpoints. `Handler` holds the store, metadata
 fetcher, config and logger; `New()` constructs it.
 
 - `handler.go` — shared plumbing: `decodeJSON` (1 MiB body cap), `writeValidation`,
-  `writeStoreError` (maps `store.ErrNotFound` → 404), `applyMetadata` (fills empty
-  title/description/thumbnail, or replaces them when overwrite is requested),
+  `writeStoreError` (maps `store.ErrNotFound` → 404), `applyMetadata` (a thin
+  wrapper over `metadata.Apply`, which fills empty title/description/thumbnail,
+  or replaces them when overwrite is requested),
   `enrichOnCreate` (optional fetch-on-create), `timestampNow`, `splitValues`
   (repeatable/comma-separated filter params).
 - `changes.go` — `Changes` (`GET /api/v1/changes`) answers

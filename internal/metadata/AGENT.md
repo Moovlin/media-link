@@ -19,6 +19,10 @@ media type, embed URL and the extraction `source`. No API keys required.
 - `service.go` — `CachedFetcher` wraps any `Fetcher` with a TTL cache,
   singleflight coalescing and a concurrency semaphore. Errors are not cached.
   `New()` returns this wrapper around `HTTPFetcher`.
+- `apply.go` — `Apply()` fills empty title/description/thumbnail (or replaces
+  them under `overwrite`), always stores a fetched `site_name`/`embed_url`, and
+  adopts `SuggestedType` while the item is still `other`. Shared by the HTTP
+  metadata endpoint and `medialink re-enrich` so both behave identically.
 - `errors.go` — sentinel errors (`ErrDisabled`, `ErrInvalidURL`, `ErrBlocked`,
   `ErrUnsupportedContent`, `ErrNoMetadata`, `ErrUpstream`, `ErrTimeout`) used by
   the API layer for status-code mapping.

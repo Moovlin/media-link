@@ -87,30 +87,11 @@ func timestampNow() string {
 
 // applyMetadata fills empty descriptive fields from fetched metadata. When
 // overwrite is true, existing title, description and thumbnail are replaced.
+//
+// It is a thin wrapper over metadata.Apply so the HTTP endpoint and the
+// `medialink re-enrich` command cannot drift apart.
 func applyMetadata(item *model.Item, meta *model.Metadata, overwrite bool) {
-	if meta.Title != "" && (overwrite || item.Title == "") {
-		item.Title = meta.Title
-	}
-	if meta.Description != "" && (overwrite || item.Description == "") {
-		item.Description = meta.Description
-	}
-	if meta.ThumbnailURL != "" && (overwrite || item.ThumbnailURL == "") {
-		item.ThumbnailURL = meta.ThumbnailURL
-	}
-	if item.MediaType == "other" && meta.SuggestedType != "" {
-		item.MediaType = meta.SuggestedType
-	}
-	if item.Metadata == nil {
-		item.Metadata = map[string]any{}
-	}
-	for key, value := range map[string]string{
-		"site_name": meta.SiteName,
-		"embed_url": meta.EmbedURL,
-	} {
-		if value != "" {
-			item.Metadata[key] = value
-		}
-	}
+	metadata.Apply(item, meta, overwrite)
 }
 
 // enrichOnCreate performs optional metadata enrichment on item creation.

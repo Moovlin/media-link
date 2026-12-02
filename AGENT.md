@@ -7,7 +7,8 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 
 ## Layout
 
-- `cmd/medialink/` — CLI entrypoint (`serve`, `migrate`, `token`, `healthcheck`).
+- `cmd/medialink/` — CLI entrypoint (`serve`, `migrate`, `token`, `re-enrich`,
+  `healthcheck`).
 - `internal/config/` — `MEDIALINK_*` environment parsing, validation, DSN assembly.
 - `internal/model/` — domain types shared by all layers.
 - `internal/auth/` — principal, token generation/hashing, auth middleware
@@ -20,6 +21,8 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 - `internal/api/` — router (`server.go`) plus `handlers/` and `dto/`; mounts
   `/auth/oidc/*` when the OIDC strategy is enabled.
 - `internal/metadata/` — OpenGraph/Twitter + YouTube oEmbed fetcher with SSRF guards.
+- `internal/reenrich/` — bulk metadata backfill for existing items
+  (`medialink re-enrich`), with per-reason failure accounting.
 - `internal/netguard/` — shared SSRF guard used by the metadata and feed
   fetchers: URL validation, public-address checks, dial control and redirect
   re-validation, with the allowed-port policy a parameter.

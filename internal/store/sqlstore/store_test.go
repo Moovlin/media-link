@@ -258,14 +258,27 @@ func TestTagsUpdatedAtIndexExists(t *testing.T) {
 	}
 }
 
+// itemOption customizes makeItem for tests that need fields beyond the
+// defaults (currently only metadata, which is where site_name lives).
+type itemOption func(*model.Item)
+
+// withMetadata sets the item's metadata map. The store encodes it on create.
+func withMetadata(metadata map[string]any) itemOption {
+	return func(item *model.Item) { item.Metadata = metadata }
+}
+
 // makeItem is a helper that creates a fully populated item for suggestion
-// tests. Fields left empty get sensible defaults from CreateItem.
-func makeItem(st *sqlstore.SQLStore, title, itemURL, mediaType string, tags []string) *model.Item {
+// tests. Fields left empty get sensible defaults from CreateItem. Options are
+// variadic so the many existing call sites keep working unchanged.
+func makeItem(st *sqlstore.SQLStore, title, itemURL, mediaType string, tags []string, opts ...itemOption) *model.Item {
 	item := &model.Item{
 		Title:     title,
 		URL:       itemURL,
 		MediaType: mediaType,
 		Tags:      tags,
+	}
+	for _, opt := range opts {
+		opt(item)
 	}
 	if err := st.CreateItem(context.Background(), item); err != nil {
 		panic(err)
@@ -466,6 +479,39 @@ func TestSuggestTagsTextSimilarity(t *testing.T) {
 	}
 }
 
+// TestSuggestTagsTextAndCoTagCandidateQueries covers the two DISTINCT candidate
+// queries end to end on SQLite: the co-occurrence pass and the text-similarity
+// pass. Both select extra columns that exist only to make the query legal on
+// Postgres (see coTagCandidateQuery and textCandidateQuery in store.go), so
+// this test also pins that the SELECT lists and the rows.Scan arities agree.
+// candidate_query_test.go pins the Postgres query shape itself.
+func TestSuggestTagsTextAndCoTagCandidateQueries(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	// The target shares its "shared" tag with a and b (co-occurrence) and its
+	// wording with all four items (text similarity). No two items share a host
+	// or a media type, so only those two candidate queries can contribute.
+	target := makeItem(st, "golang concurrency patterns", "https://a.com/target", "book", []string{"shared"})
+	makeItem(st, "golang concurrency best practices", "https://b.com/a", "article", []string{"shared", "go"})
+	makeItem(st, "golang concurrency advanced guide", "https://c.com/b", "movie", []string{"shared", "go"})
+	makeItem(st, "golang concurrency deep dive", "https://d.com/c", "video", []string{"go"})
+	makeItem(st, "golang concurrency tutorial", "https://e.com/d", "video", []string{"go"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "go" {
+		t.Fatalf("suggestions = %+v, want [go]", result.Suggestions)
+	}
+	// a and b contribute through the co-tag query, all four through the text
+	// query, so every candidate row must have been scanned in.
+	if result.Suggestions[0].BasedOn != 4 {
+		t.Errorf("based_on = %d, want 4", result.Suggestions[0].BasedOn)
+	}
+}
+
 // TestSuggestTagsHostCaseInsensitive pins the host signal against a URL whose
 // host is stored with uppercase letters.
 //
@@ -519,6 +565,252 @@ func TestSuggestTagsHostWithoutPath(t *testing.T) {
 	}
 	if result.Suggestions[0].BasedOn != 2 {
 		t.Errorf("based_on = %d, want 2", result.Suggestions[0].BasedOn)
+	}
+}
+
+// TestSuggestTagsChannelBeatsHost pins the core ranking rule: a same-channel
+// item outranks a same-host item from a different channel. It also exercises
+// the full argument order (SELECT type case, SELECT host case, WHERE id, WHERE
+// media_type, WHERE host patterns, WHERE metadata pattern, LIMIT): the exact
+// scores below fail if any of those arguments slip out of order.
+func TestSuggestTagsChannelBeatsHost(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	sameChannel := map[string]any{"site_name": "Veritasium on YouTube"}
+	otherChannel := map[string]any{"site_name": "Other Channel on YouTube"}
+
+	target := makeItem(st, "target", "https://youtube.com/watch?v=target", "video", nil,
+		withMetadata(sameChannel))
+	makeItem(st, "a", "https://youtube.com/a", "video", []string{"physics"}, withMetadata(sameChannel))
+	makeItem(st, "b", "https://youtube.com/b", "video", []string{"physics"}, withMetadata(sameChannel))
+	makeItem(st, "c", "https://youtube.com/c", "video", []string{"gaming"}, withMetadata(otherChannel))
+	makeItem(st, "d", "https://youtube.com/d", "video", []string{"gaming"}, withMetadata(otherChannel))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) < 2 {
+		t.Fatalf("suggestions = %+v, want physics and gaming", result.Suggestions)
+	}
+	if result.Suggestions[0].Name != "physics" {
+		t.Errorf("first = %q, want physics", result.Suggestions[0].Name)
+	}
+	// Same channel: 6 (channel) + 4 (host) + 3 (type) = 13 per item.
+	if got, want := result.Suggestions[0].Score, 26.0; got != want {
+		t.Errorf("physics score = %v, want %v", got, want)
+	}
+	// Different channel on the same host: 1 (demoted host) + 3 (type) = 4.
+	if got, want := result.Suggestions[1].Score, 8.0; got != want {
+		t.Errorf("gaming score = %v, want %v", got, want)
+	}
+}
+
+// TestSuggestTagsDifferentChannelDemoted pins the demotion rule: a same-host
+// item from a different channel scores below a same-host item with no channel
+// at all. "Unknown" is not a conflict, so it keeps the full host weight.
+func TestSuggestTagsDifferentChannelDemoted(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/target", "video", nil,
+		withMetadata(map[string]any{"site_name": "Channel A"}))
+	other := map[string]any{"site_name": "Channel B"}
+
+	makeItem(st, "a", "https://youtube.com/a", "video", []string{"other"}, withMetadata(other))
+	makeItem(st, "b", "https://youtube.com/b", "video", []string{"other"}, withMetadata(other))
+	// No site_name at all.
+	makeItem(st, "c", "https://youtube.com/c", "video", []string{"plain"})
+	makeItem(st, "d", "https://youtube.com/d", "video", []string{"plain"})
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) < 2 {
+		t.Fatalf("suggestions = %+v, want plain and other", result.Suggestions)
+	}
+	if result.Suggestions[0].Name != "plain" {
+		t.Errorf("first = %q, want plain (no channel keeps the full host weight)", result.Suggestions[0].Name)
+	}
+	// No channel: 4 (host) + 3 (type) = 7 per item.
+	if got, want := result.Suggestions[0].Score, 14.0; got != want {
+		t.Errorf("plain score = %v, want %v", got, want)
+	}
+	// Different channel: 1 (demoted host) + 3 (type) = 4 per item.
+	if got, want := result.Suggestions[1].Score, 8.0; got != want {
+		t.Errorf("other score = %v, want %v", got, want)
+	}
+}
+
+// TestSuggestTagsSameChannelDifferentHost catches the "selection predicate was
+// not widened" bug: the candidates share no host and no media type, so only
+// the channel arm of the candidate query can find them.
+func TestSuggestTagsSameChannelDifferentHost(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	channel := map[string]any{"site_name": "Veritasium on YouTube"}
+	target := makeItem(st, "target", "https://youtube.com/t", "video", nil, withMetadata(channel))
+	makeItem(st, "a", "https://example.com/a", "article", []string{"physics"}, withMetadata(channel))
+	makeItem(st, "b", "https://vimeo.com/b", "article", []string{"physics"}, withMetadata(channel))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "physics" {
+		t.Fatalf("suggestions = %+v, want [physics]", result.Suggestions)
+	}
+	if result.Suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", result.Suggestions[0].BasedOn)
+	}
+	// Channel only: 6 per item, no host or type match.
+	if got, want := result.Suggestions[0].Score, 12.0; got != want {
+		t.Errorf("score = %v, want %v", got, want)
+	}
+}
+
+// TestSuggestTagsChannelCaseInsensitive pins the case-insensitive channel
+// match. The candidates are on a different host and of a different media type,
+// so the channel arm is the only way they can be selected.
+func TestSuggestTagsChannelCaseInsensitive(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/t", "video", nil,
+		withMetadata(map[string]any{"site_name": "Veritasium on YouTube"}))
+	makeItem(st, "a", "https://example.com/a", "article", []string{"physics"},
+		withMetadata(map[string]any{"site_name": "VERITASIUM ON YOUTUBE"}))
+	makeItem(st, "b", "https://vimeo.com/b", "article", []string{"physics"},
+		withMetadata(map[string]any{"site_name": "veritasium on youtube"}))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "physics" {
+		t.Fatalf("suggestions = %+v, want [physics]", result.Suggestions)
+	}
+	if result.Suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2", result.Suggestions[0].BasedOn)
+	}
+}
+
+// TestSuggestTagsChannelNonASCIICaseInsensitive pins the bug where a
+// lowercased value pattern diverges between SQLite (ASCII-only LOWER) and
+// Postgres (full-Unicode LOWER): the candidates differ from the target only in
+// the case of non-ASCII letters, and are on a different host and media type,
+// so the channel arm alone must find them.
+func TestSuggestTagsChannelNonASCIICaseInsensitive(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/t", "video", nil,
+		withMetadata(map[string]any{"site_name": "Café Über"}))
+	makeItem(st, "exact", "https://example.com/a", "article", []string{"physics"},
+		withMetadata(map[string]any{"site_name": "Café Über"}))
+	makeItem(st, "variant", "https://vimeo.com/b", "article", []string{"physics"},
+		withMetadata(map[string]any{"site_name": "CAFÉ ÜBER"}))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "physics" {
+		t.Fatalf("suggestions = %+v, want [physics]", result.Suggestions)
+	}
+	if result.Suggestions[0].BasedOn != 2 {
+		t.Errorf("based_on = %d, want 2 (the non-ASCII case variant must match)", result.Suggestions[0].BasedOn)
+	}
+}
+
+// TestSuggestTagsNonStringSiteName makes sure a user-supplied non-string
+// site_name is ignored rather than crashing or inventing a channel.
+func TestSuggestTagsNonStringSiteName(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	// The target's own site_name is not a string, so it has no channel signal.
+	target := makeItem(st, "target", "https://example.com/target", "article", nil,
+		withMetadata(map[string]any{"site_name": 42}))
+	makeItem(st, "a", "https://example.com/a", "article", []string{"tech"},
+		withMetadata(map[string]any{"site_name": 42}))
+	makeItem(st, "b", "https://example.com/b", "article", []string{"tech"},
+		withMetadata(map[string]any{"site_name": true}))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "tech" {
+		t.Fatalf("suggestions = %+v, want [tech]", result.Suggestions)
+	}
+	// Host + type only: 4 + 3 = 7 per item.
+	if got, want := result.Suggestions[0].Score, 14.0; got != want {
+		t.Errorf("score = %v, want %v", got, want)
+	}
+}
+
+// TestSuggestTagsNonStringCandidateNotDemoted is the complement: with a real
+// target channel, a candidate whose site_name is a non-string is treated as
+// "no channel" (full host weight), not as a different channel.
+func TestSuggestTagsNonStringCandidateNotDemoted(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/t", "video", nil,
+		withMetadata(map[string]any{"site_name": "Veritasium on YouTube"}))
+	makeItem(st, "a", "https://youtube.com/a", "video", []string{"plain"},
+		withMetadata(map[string]any{"site_name": 7}))
+	makeItem(st, "b", "https://youtube.com/b", "video", []string{"plain"},
+		withMetadata(map[string]any{"site_name": map[string]any{"nested": true}}))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	if len(result.Suggestions) != 1 || result.Suggestions[0].Name != "plain" {
+		t.Fatalf("suggestions = %+v, want [plain]", result.Suggestions)
+	}
+	// Host + type, no demotion: 4 + 3 = 7 per item.
+	if got, want := result.Suggestions[0].Score, 14.0; got != want {
+		t.Errorf("score = %v, want %v (a non-string must not be treated as another channel)", got, want)
+	}
+}
+
+// TestSuggestTagsZeroWeightCandidatesExcluded pins the zero-weight guard.
+//
+// A non-ASCII target channel falls back to the broad "site_name" key
+// prefilter, which also selects items belonging to other channels. Those items
+// share neither the host nor the media type with the target, so they earn no
+// weight at all. They must not reach the aggregation: a zero-weight candidate
+// would otherwise inflate based_on and surface a tag with a score of 0.
+func TestSuggestTagsZeroWeightCandidatesExcluded(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+
+	target := makeItem(st, "target", "https://youtube.com/target", "youtube_video", nil,
+		withMetadata(map[string]any{"site_name": "Café Über"}))
+	// Different host, different media type, different channel: selected only by
+	// the broad key prefilter.
+	makeItem(st, "x", "https://other.com/x", "article", []string{"tagx"},
+		withMetadata(map[string]any{"site_name": "Other Channel"}))
+	makeItem(st, "y", "https://other.com/y", "book", []string{"tagx"},
+		withMetadata(map[string]any{"site_name": "Another Channel"}))
+
+	result, err := st.SuggestTags(ctx, target)
+	if err != nil {
+		t.Fatalf("SuggestTags: %v", err)
+	}
+	for _, s := range result.Suggestions {
+		if s.Name == "tagx" {
+			t.Errorf("tagx suggested from zero-weight candidates: %+v", s)
+		}
+	}
+	if result.BasedOn != 0 {
+		t.Errorf("based_on = %d, want 0 (zero-weight candidates must not count)", result.BasedOn)
 	}
 }
 

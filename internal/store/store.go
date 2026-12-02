@@ -54,8 +54,9 @@ type Store interface {
 	Stats(ctx context.Context) (*model.Stats, error)
 
 	// SuggestTags proposes tags for an item, derived from the tags of similar
-	// items. The similarity signals are the item's media type and URL host, the
-	// tags the item already carries, and the words in its title, description and
+	// items. The similarity signals are the item's channel/site name
+	// (metadata["site_name"], the strongest), its URL host, its media type, the
+	// tags it already carries, and the words in its title, description and
 	// notes.
 	SuggestTags(ctx context.Context, item *model.Item) (*model.TagSuggestions, error)
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 	"github.com/media-link/media-link/internal/model"
 	"github.com/media-link/media-link/internal/notify"
 	"github.com/media-link/media-link/internal/oidc"
+	"github.com/media-link/media-link/internal/reenrich"
 	"github.com/media-link/media-link/internal/store/opener"
 )
 
@@ -59,10 +61,12 @@ func run() error {
 		return nil
 	case "token":
 		return tokenCommand(cfg, logger, os.Args[2:])
+	case "re-enrich":
+		return reEnrichCommand(cfg, logger, os.Args[2:])
 	case "healthcheck":
 		return healthcheck(cfg)
 	default:
-		return fmt.Errorf("unknown command %q (expected serve, migrate, token or healthcheck)", command)
+		return fmt.Errorf("unknown command %q (expected serve, migrate, token, re-enrich or healthcheck)", command)
 	}
 }
 
@@ -302,6 +306,85 @@ func truncate(value string, max int) string {
 		return value
 	}
 	return value[:max-1] + "…"
+}
+
+// reEnrichCommand backfills metadata for items already in the library. The
+// loop itself lives in internal/reenrich; this function only parses flags,
+// opens the store and prints the summary.
+func reEnrichCommand(cfg *config.Config, logger *slog.Logger, args []string) error {
+	if !cfg.MetadataFetchEnabled {
+		return fmt.Errorf("metadata fetching is disabled; set MEDIALINK_METADATA_FETCH_ENABLED=true to run re-enrich")
+	}
+
+	flags := flag.NewFlagSet("re-enrich", flag.ContinueOnError)
+	force := flags.Bool("force", false, "re-fetch items that already have a site name")
+	overwrite := flags.Bool("overwrite", false, "replace existing title, description and thumbnail")
+	limit := flags.Int("limit", 0, "stop after N items (0 = no limit)")
+	dryRun := flags.Bool("dry-run", false, "fetch metadata but do not write changes")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *limit < 0 {
+		return fmt.Errorf("--limit cannot be negative")
+	}
+
+	ctx := context.Background()
+	st, err := opener.Open(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	// A bulk maintenance run is a one-off operator action, so pacing is a
+	// command concern rather than a new environment variable. The fetcher's
+	// own semaphore caps in-flight requests; this delay keeps a long run from
+	// firing at the upstream host continuously.
+	result, err := reenrich.Run(ctx, st, metadata.New(cfg, logger), reenrich.Options{
+		Force:     *force,
+		Overwrite: *overwrite,
+		Limit:     *limit,
+		DryRun:    *dryRun,
+		Logger:    logger,
+		Delay:     100 * time.Millisecond,
+	})
+	if err != nil {
+		return err
+	}
+	printReEnrichSummary(os.Stdout, result, *dryRun)
+	return nil
+}
+
+func printReEnrichSummary(w io.Writer, result *reenrich.Result, dryRun bool) {
+	updatedLabel := "updated"
+	mediaTypeLabel := "media type updated"
+	if dryRun {
+		updatedLabel = "would update"
+		mediaTypeLabel = "would update media type"
+	}
+	fmt.Fprintln(w, "Re-enrich complete.")
+	fmt.Fprintf(w, "  scanned:  %d\n", result.Scanned)
+	fmt.Fprintf(w, "  fetched:  %d\n", result.Fetched)
+	fmt.Fprintf(w, "  %s: %d\n", updatedLabel, result.Updated)
+	fmt.Fprintf(w, "  %s: %d\n", mediaTypeLabel, result.MediaTypeUpdated)
+	fmt.Fprintf(w, "  skipped:  %d (no URL: %d, already has site name: %d)\n",
+		result.Skipped, result.SkippedNoURL, result.SkippedEnriched)
+	if len(result.Failed) == 0 {
+		fmt.Fprintln(w, "  failed:   0")
+		return
+	}
+	total := 0
+	for _, count := range result.Failed {
+		total += count
+	}
+	fmt.Fprintf(w, "  failed:   %d\n", total)
+	reasons := make([]string, 0, len(result.Failed))
+	for reason := range result.Failed {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	for _, reason := range reasons {
+		fmt.Fprintf(w, "    %s: %d\n", reason, result.Failed[reason])
+	}
 }
 
 func healthcheck(cfg *config.Config) error {

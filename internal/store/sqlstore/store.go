@@ -957,14 +957,23 @@ func (s *SQLStore) ChangeToken(ctx context.Context) (string, error) {
 	return fmt.Sprintf("i:%d:%s|t:%d:%s|q:%d:%s", itemCount, itemUpdated, tagCount, tagUpdated, queueCount, queueUpdated), nil
 }
 
-// Suggestion signal weights. Host is the strongest single signal, media type
-// is always applicable, co-occurrence refines the signal when the item already
-// has tags, and text overlap is the weakest, noisiest signal.
+// Suggestion signal weights. The channel/site name is the strongest single
+// signal: a YouTube video from the same channel is a better guide than one that
+// merely shares the youtube.com host. Host comes next, then media type, then
+// co-occurrence when the item already has tags, and text overlap is the
+// weakest, noisiest signal.
 const (
-	weightTypeMatch = 3.0 // same media type
-	weightHostMatch = 4.0 // same URL host (stronger than the media type)
-	weightCoTag     = 2.0 // shares a tag with the item
-	weightText      = 1.0 // similar wording
+	weightChannelMatch = 6.0 // same channel/site name (metadata["site_name"])
+	weightHostMatch    = 4.0 // same URL host, same or unknown channel
+	weightTypeMatch    = 3.0 // same media type
+	weightCoTag        = 2.0 // shares a tag with the item
+	weightText         = 1.0 // similar wording
+
+	// weightHostOtherChannel is what a same-host item earns when it belongs to
+	// a *different* channel. It is deliberately below weightHostMatch: the item
+	// still contributes (common tags across every YouTube video stay
+	// discoverable) but ranks below both same-channel and channel-less items.
+	weightHostOtherChannel = 1.0
 
 	minTextOverlap = 0.1
 	maxTextTokens  = 10
@@ -1077,6 +1086,106 @@ func hostLikePatterns(host string) []string {
 	return patterns
 }
 
+// itemSiteName returns the channel/site name stored in an item's metadata, or
+// an empty string when there is none.
+//
+// The value is free-form JSON: dto.ValidateMetadata only checks that the map is
+// serializable, so a client can PUT a number, bool or nested object under
+// "site_name". Anything that is not a string is treated as "no channel" rather
+// than coerced, so a malformed value cannot invent a bogus channel signal.
+func itemSiteName(item *model.Item) string {
+	if item == nil || item.Metadata == nil {
+		return ""
+	}
+	name, ok := item.Metadata["site_name"].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
+// metadataSiteName extracts site_name from a raw metadata JSON value, using the
+// same non-string guard as itemSiteName. Candidate rows are scanned as raw TEXT
+// because comparing site names in SQL would need json_extract, which Postgres
+// does not have.
+func metadataSiteName(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	name, ok := decodeMetadata(raw)["site_name"].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
+// siteNameFragment returns the JSON fragment for "site_name":siteName as it
+// appears inside a marshalled metadata object, without the surrounding braces.
+//
+// It is built by marshalling a probe map rather than by hand, so the escaping
+// is byte-identical to what encodeMetadata writes: encoding/json sorts map keys
+// and HTML-escapes <, > and & (so "&" becomes "\u0026"). Hand-building the
+// fragment would miss those cases, and would not agree with a value containing
+// a quote or a backslash.
+func siteNameFragment(siteName string) string {
+	probe, err := json.Marshal(map[string]any{"site_name": siteName})
+	if err != nil {
+		return ""
+	}
+	// probe is {"site_name":"<escaped value>"} — strip the braces and keep the
+	// fragment.
+	return strings.TrimSuffix(strings.TrimPrefix(string(probe), "{"), "}")
+}
+
+// siteNameValuePattern returns a LIKE pattern that matches the raw metadata
+// JSON of an item whose "site_name" is exactly siteName, ignoring ASCII case.
+//
+// escapeLike escapes LIKE metacharacters (\ % _) inside the fragment. Without
+// that, a site name containing a percent sign would turn into a wildcard and
+// match unrelated rows. It also lowercases, which is why the query compares it
+// against LOWER(i.metadata).
+//
+// This pattern is only safe for a pure-ASCII site name. SQLite's LOWER folds
+// ASCII only, while Postgres folds full Unicode, so for a non-ASCII name the
+// lowercased pattern would select different rows on the two engines. Callers
+// must use siteNameKeyPattern for non-ASCII names instead; see
+// addTypeHostCandidates.
+//
+// The fragment keeps its closing JSON quote, so "Veritasium on YouTube" does
+// not match "Veritasium on YouTube Channel".
+func siteNameValuePattern(siteName string) string {
+	fragment := siteNameFragment(siteName)
+	if fragment == "" {
+		return ""
+	}
+	return "%" + escapeLike(fragment) + "%"
+}
+
+// siteNameKeyPattern is the portable prefilter for a non-ASCII site name: it
+// matches any metadata JSON that has a "site_name" key, and leaves the value
+// comparison to strings.EqualFold in Go. The key is ASCII and stored
+// lowercase, so LOWER() on the column folds it identically on both engines —
+// unlike the value, where SQLite and Postgres disagree.
+//
+// The pattern is deliberately broader than the ASCII one; it may select rows
+// from other channels, but the Go re-check in addTypeHostCandidates is what
+// awards the weight, so a broader prefilter cannot produce a false positive.
+func siteNameKeyPattern() string {
+	return `%"site_name":%`
+}
+
+// isASCII reports whether every byte of s is ASCII. It is used to decide
+// whether the value-based LIKE pattern is safe: only ASCII names fold
+// identically under SQLite's and Postgres's LOWER.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
 // SuggestTags proposes tags for an item based on the tags of similar items.
 // The returned TagSuggestions also carries the number of distinct similar
 // items that contributed, so the UI can report how strong the signal was.
@@ -1172,12 +1281,60 @@ func (s *SQLStore) SuggestTags(ctx context.Context, item *model.Item) (*model.Ta
 	return out, nil
 }
 
-// addTypeHostCandidates finds items that share the item's media type or URL
-// host and assigns the combined type/host weights.
+// typeHostCandidateQuery selects the type/host/channel candidates. It is a
+// package constant so the query-shape test can inspect it without a live
+// database.
+//
+// It deliberately has no DISTINCT: it selects per-row CASE values and also
+// i.metadata, and the row set is already unique by i.id. Without DISTINCT the
+// Postgres DISTINCT/ORDER BY rule does not apply, so ordering by
+// i.updated_at (which is not selected) is legal on both engines.
+//
+// Keep the SELECT list and the rows.Scan arity in addTypeHostCandidates in
+// sync.
+const typeHostCandidateQuery = `SELECT i.id, i.metadata, %s AS type_match, %s AS host_match
+		FROM media_items i
+		WHERE i.id != ? AND (%s)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`
+
+// addTypeHostCandidates finds items that share the item's media type, URL host
+// or channel and assigns the combined type/host/channel weights.
+//
+// The channel comparison happens in Go, not SQL: the channel lives inside the
+// metadata JSON TEXT column and Postgres has no json_extract, so the query
+// selects same-host (or same-channel) rows and the row loop compares
+// metadata["site_name"] values. The selection predicate is widened with a
+// portable LIKE arm on the metadata column so a same-channel item on a
+// different host is still found. For an ASCII channel the arm matches the
+// escaped JSON value (selective); for a non-ASCII one it matches only the
+// "site_name" key, because SQLite's and Postgres's LOWER disagree on Unicode
+// case folding. In both cases the arm is only a prefilter: raw-text matching
+// could also hit a nested "site_name" key or the fragment inside an unrelated
+// string value, so the real top-level site_name comparison is re-done in Go
+// with strings.EqualFold before the channel weight is awarded.
+//
+// What "channel" means depends on the provider, and that is deliberate: for
+// YouTube, site_name is "<Author> on YouTube" (or plain "YouTube" with no
+// author) — a genuine per-channel signal. For other sites it is og:site_name /
+// twitter:domain, a site-wide name. It is still finer than the host alone, so
+// the same weight is used for both rather than special-casing a provider.
+//
+// Weights are additive:
+//
+//	+weightTypeMatch          same media type
+//	+weightHostMatch          same host, same or unknown channel
+//	+weightHostOtherChannel   same host, different non-empty channel (demoted)
+//	+weightChannelMatch       same channel, independent of host
+//
+// A same-channel item on the same host therefore earns 6+4+3 = 13, while a
+// different-channel item on the same host earns only 1+3 = 4, so the channel
+// signal dominates without any subtraction from the shared additive map.
 func (s *SQLStore) addTypeHostCandidates(ctx context.Context, item *model.Item, out map[string]float64) error {
 	host := deriveHost(item.URL)
+	channel := itemSiteName(item)
 	hasType := strings.TrimSpace(item.MediaType) != ""
-	if !hasType && host == "" {
+	if !hasType && host == "" && channel == "" {
 		return nil
 	}
 
@@ -1214,18 +1371,36 @@ func (s *SQLStore) addTypeHostCandidates(ctx context.Context, item *model.Item, 
 	if host != "" {
 		conditions = append(conditions, hostCondition)
 	}
+	channelPattern := ""
+	if channel != "" {
+		// SQLite's LOWER folds ASCII only; Postgres's folds full Unicode. A
+		// lowercased value pattern therefore diverges between the two engines
+		// for a non-ASCII channel name. For an ASCII name the fold is identical
+		// on both, so the selective value pattern is safe and finds
+		// same-channel items on other hosts. For a non-ASCII name we fall back
+		// to matching only the "site_name" key and let strings.EqualFold make
+		// the decision in Go.
+		if isASCII(channel) {
+			channelPattern = siteNameValuePattern(channel)
+		} else {
+			channelPattern = siteNameKeyPattern()
+		}
+		if channelPattern != "" {
+			conditions = append(conditions, "LOWER(i.metadata) LIKE ? ESCAPE '\\'")
+		}
+	}
 	if len(conditions) == 0 {
 		return nil
 	}
 
-	query := fmt.Sprintf(`SELECT i.id, %s AS type_match, %s AS host_match
-		FROM media_items i
-		WHERE i.id != ? AND (%s)
-		ORDER BY i.updated_at DESC, i.id DESC
-		LIMIT ?`, typeCase, hostCase, strings.Join(conditions, " OR "))
+	// i.metadata is selected so the channel comparison can happen in Go; see the
+	// function comment for why it cannot happen in SQL.
+	query := fmt.Sprintf(typeHostCandidateQuery, typeCase, hostCase, strings.Join(conditions, " OR "))
 
 	// Arguments must match the order of ? placeholders in the final query:
-	// SELECT type/host cases, WHERE id exclusion, WHERE conditions, LIMIT.
+	// SELECT type/host cases, WHERE id exclusion, WHERE conditions, LIMIT. The
+	// host patterns appear twice because the SELECT case and the WHERE arm are
+	// separate placeholders.
 	args = append(args, item.ID)
 	if hasType {
 		args = append(args, item.MediaType)
@@ -1234,6 +1409,9 @@ func (s *SQLStore) addTypeHostCandidates(ctx context.Context, item *model.Item, 
 		for _, p := range hostPatterns {
 			args = append(args, p)
 		}
+	}
+	if channelPattern != "" {
+		args = append(args, channelPattern)
 	}
 	args = append(args, candidateLimit)
 
@@ -1244,22 +1422,63 @@ func (s *SQLStore) addTypeHostCandidates(ctx context.Context, item *model.Item, 
 	defer rows.Close()
 
 	for rows.Next() {
-		var id string
+		var id, metadata string
 		var typeMatch, hostMatch int
-		if err := rows.Scan(&id, &typeMatch, &hostMatch); err != nil {
+		if err := rows.Scan(&id, &metadata, &typeMatch, &hostMatch); err != nil {
 			return err
 		}
+		candidateChannel := metadataSiteName(metadata)
+		sameChannel := channel != "" && candidateChannel != "" &&
+			strings.EqualFold(candidateChannel, channel)
+		otherChannel := channel != "" && candidateChannel != "" && !sameChannel
+
 		weight := 0.0
 		if typeMatch != 0 {
 			weight += weightTypeMatch
 		}
 		if hostMatch != 0 {
-			weight += weightHostMatch
+			if otherChannel {
+				weight += weightHostOtherChannel
+			} else {
+				weight += weightHostMatch
+			}
+		}
+		if sameChannel {
+			weight += weightChannelMatch
+		}
+		// The LIKE arm is only a cheap prefilter and can over-match (a nested
+		// "site_name" key, or the fragment appearing inside another string). A
+		// row selected solely by that arm but failing the Go re-check above
+		// earns nothing, and must not enter the candidate map with weight 0:
+		// a zero-weight candidate would still inflate based_on in the tag
+		// aggregation without contributing any score.
+		if weight <= 0 {
+			continue
 		}
 		out[id] += weight
 	}
 	return rows.Err()
 }
+
+// coTagCandidateQuery selects the items that share a tag with the target. It is
+// a package constant so the query-shape test can inspect it without a live
+// database.
+//
+// i.updated_at is selected because of the same Postgres rule as in
+// textCandidateQuery: a DISTINCT query may only ORDER BY columns that appear in
+// the select list (SQLSTATE 42P10). The extra column does not change the
+// distinct rows, since i.updated_at is functionally dependent on i.id, the
+// primary key.
+//
+// Keep the SELECT list and the rows.Scan arity in addCoTagCandidates in sync.
+const coTagCandidateQuery = `SELECT DISTINCT i.id, i.updated_at
+		FROM media_items i
+		WHERE i.id != ? AND EXISTS (
+			SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+			WHERE mt.media_item_id = i.id AND t.name IN (%s)
+		)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`
 
 // addCoTagCandidates finds items that share at least one tag with the item.
 func (s *SQLStore) addCoTagCandidates(ctx context.Context, item *model.Item, out map[string]float64) error {
@@ -1282,14 +1501,7 @@ func (s *SQLStore) addCoTagCandidates(ctx context.Context, item *model.Item, out
 	args := append([]any{item.ID}, inArgs...)
 	args = append(args, candidateLimit)
 
-	query := fmt.Sprintf(`SELECT DISTINCT i.id
-		FROM media_items i
-		WHERE i.id != ? AND EXISTS (
-			SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
-			WHERE mt.media_item_id = i.id AND t.name IN (%s)
-		)
-		ORDER BY i.updated_at DESC, i.id DESC
-		LIMIT ?`, placeholders)
+	query := fmt.Sprintf(coTagCandidateQuery, placeholders)
 
 	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query), args...)
 	if err != nil {
@@ -1298,14 +1510,34 @@ func (s *SQLStore) addCoTagCandidates(ctx context.Context, item *model.Item, out
 	defer rows.Close()
 
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, updatedAt string
+		if err := rows.Scan(&id, &updatedAt); err != nil {
 			return err
 		}
+		// updatedAt is selected only to satisfy Postgres's DISTINCT/ORDER BY
+		// rule (see coTagCandidateQuery); the co-tag weight does not depend on it.
+		_ = updatedAt
 		out[id] += weightCoTag
 	}
 	return rows.Err()
 }
+
+// textCandidateQuery selects the text-similarity candidates. It is a package
+// constant so the query-shape test can inspect it without a live database.
+//
+// i.updated_at is selected even though only its position matters to the scan:
+// Postgres rejects a SELECT DISTINCT whose ORDER BY expression is not in the
+// select list ("for SELECT DISTINCT, ORDER BY expressions must appear in
+// select list", SQLSTATE 42P10), while SQLite accepts it. Selecting it changes
+// no result rows because i.updated_at is functionally dependent on the primary
+// key i.id, which is already selected.
+//
+// Keep the SELECT list and the rows.Scan arity in addTextCandidates in sync.
+const textCandidateQuery = `SELECT DISTINCT i.id, i.title, i.description, i.notes, i.updated_at
+		FROM media_items i
+		WHERE i.id != ? AND (%s)
+		ORDER BY i.updated_at DESC, i.id DESC
+		LIMIT ?`
 
 // addTextCandidates finds items whose title/description/notes overlap the
 // item's tokens and assigns the text weight to those with a Jaccard overlap
@@ -1327,11 +1559,7 @@ func (s *SQLStore) addTextCandidates(ctx context.Context, item *model.Item, out 
 		args = append(args, like, like, like)
 	}
 
-	query := fmt.Sprintf(`SELECT DISTINCT i.id, i.title, i.description, i.notes
-		FROM media_items i
-		WHERE i.id != ? AND (%s)
-		ORDER BY i.updated_at DESC, i.id DESC
-		LIMIT ?`, strings.Join(conditions, " OR "))
+	query := fmt.Sprintf(textCandidateQuery, strings.Join(conditions, " OR "))
 
 	args = append([]any{item.ID}, args...)
 	args = append(args, candidateLimit)
@@ -1343,10 +1571,13 @@ func (s *SQLStore) addTextCandidates(ctx context.Context, item *model.Item, out 
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, title, description, notes string
-		if err := rows.Scan(&id, &title, &description, &notes); err != nil {
+		var id, title, description, notes, updatedAt string
+		if err := rows.Scan(&id, &title, &description, &notes, &updatedAt); err != nil {
 			return err
 		}
+		// updatedAt is selected only to satisfy Postgres's DISTINCT/ORDER BY
+		// rule (see textCandidateQuery); it is not part of the scoring.
+		_ = updatedAt
 		candidateTokens := tokenize(title + " " + description + " " + notes)
 		if jaccardOverlap(itemTokens, candidateTokens) >= minTextOverlap {
 			out[id] += weightText
