@@ -3,6 +3,7 @@ services:
   medialink:
     build:
       context: .
+      dockerfile: deploy/medialink/Dockerfile
       args:
         VERSION: ${VERSION:-dev}
     image: media-link:local

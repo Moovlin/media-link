@@ -1,5 +1,18 @@
 # syntax=docker/dockerfile:1
 
+# Media Link application image.
+#
+# This file lives in deploy/medialink/ rather than at the repository root
+# because Aiven Runtime scans a repository for manifest files by name: a
+# root-level `Dockerfile` is detected as a standalone single-application
+# manifest and offered as the default deployment, ahead of the compose
+# manifest that actually describes this stack.
+#
+# The build context stays the repository root, because the steps below copy
+# the Go sources (go.mod, cmd/, internal/, migrations/). The compose files
+# therefore use `context: ..` and point `dockerfile:` at
+# `deploy/medialink/Dockerfile`, which is resolved relative to the context.
+
 FROM golang:1.25-alpine AS build
 
 WORKDIR /src

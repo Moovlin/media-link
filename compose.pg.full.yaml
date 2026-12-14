@@ -1,0 +1,122 @@
+# Full Postgres deployment in a single file (no compose.yaml override needed).
+# Contains every service: medialink (app), postgres, pocketid and cloudflared.
+#
+# Usage:
+#   POSTGRES_USER=medialink POSTGRES_PASSWORD=choose-one \
+#     docker compose -f compose.pg.full.yaml up -d --build
+#
+# For a cloud database, drop the postgres service from this file and set
+# MEDIALINK_DB_DRIVER=postgres plus MEDIALINK_PG_URL (or the discrete
+# MEDIALINK_PG_* variables) in .env.
+services:
+  medialink:
+    build:
+      context: .
+      dockerfile: deploy/medialink/Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
+    image: media-link:local
+    container_name: medialink
+    ports:
+      - "${PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MEDIALINK_PORT: "8080"
+      MEDIALINK_DB_DRIVER: postgres
+      MEDIALINK_DB_DSN: ""
+      MEDIALINK_PG_HOST: ${MEDIALINK_PG_HOST:-postgres}
+      MEDIALINK_PG_PORT: ${MEDIALINK_PG_PORT:-5432}
+      MEDIALINK_PG_DATABASE: ${POSTGRES_DB:-medialink}
+      MEDIALINK_PG_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      MEDIALINK_PG_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      MEDIALINK_PG_SSLMODE: ${MEDIALINK_PG_SSLMODE:-disable}
+      MEDIALINK_LOG_LEVEL: ${MEDIALINK_LOG_LEVEL:-info}
+      MEDIALINK_LOG_FORMAT: ${MEDIALINK_LOG_FORMAT:-text}
+      MEDIALINK_AUTH_STRATEGIES: ${MEDIALINK_AUTH_STRATEGIES:-token,oidc,proxy}
+      MEDIALINK_TRUSTED_PROXIES: ${MEDIALINK_TRUSTED_PROXIES:-172.16.0.0/12}
+      # Set AUTH_STRATEGIES=token,oidc,proxy in .env to enable passkey login.
+      MEDIALINK_OIDC_ISSUER: https://auth.oonraid.com
+      MEDIALINK_OIDC_CLIENT_ID: ${MEDIALINK_OIDC_CLIENT_ID}
+      MEDIALINK_OIDC_CLIENT_SECRET: ${MEDIALINK_OIDC_CLIENT_SECRET}
+      MEDIALINK_OIDC_REDIRECT_URL: https://media.oonraid.com/auth/oidc/callback
+      MEDIALINK_OIDC_SCOPES: "openid,profile,email"
+      MEDIALINK_SESSION_COOKIE_NAME: ml_session
+      MEDIALINK_SESSION_DURATION: 24h
+      MEDIALINK_SESSION_SECURE: "true"
+      MEDIALINK_SESSION_SAMESITE: ${MEDIALINK_SESSION_SAMESITE:-lax}
+      MEDIALINK_PROXY_USER_HEADERS: ${MEDIALINK_PROXY_USER_HEADERS:-Remote-User,X-Forwarded-User}
+      MEDIALINK_METADATA_FETCH_ENABLED: ${MEDIALINK_METADATA_FETCH_ENABLED:-true}
+      MEDIALINK_METADATA_FETCH_ON_CREATE: ${MEDIALINK_METADATA_FETCH_ON_CREATE:-false}
+      # Notifications: set MEDIALINK_NOTIFY_WEBHOOK_URL (required) to enable.
+      MEDIALINK_NOTIFY_ENABLED: ${MEDIALINK_NOTIFY_ENABLED:-false}
+      MEDIALINK_NOTIFY_THRESHOLD: ${MEDIALINK_NOTIFY_THRESHOLD:-20}
+      MEDIALINK_NOTIFY_WEBHOOK_URL: ${MEDIALINK_NOTIFY_WEBHOOK_URL}
+      MEDIALINK_NOTIFY_COOLDOWN: ${MEDIALINK_NOTIFY_COOLDOWN:-1h}
+      MEDIALINK_NOTIFY_CHECK_INTERVAL: ${MEDIALINK_NOTIFY_CHECK_INTERVAL:-5m}
+      MEDIALINK_NOTIFY_TIMEOUT: ${MEDIALINK_NOTIFY_TIMEOUT:-10s}
+      # Feeds: set MEDIALINK_FEED_ENABLED=true to start the background poller.
+      MEDIALINK_FEED_ENABLED: ${MEDIALINK_FEED_ENABLED:-false}
+      MEDIALINK_FEED_INTERVAL: ${MEDIALINK_FEED_INTERVAL:-30m}
+      MEDIALINK_FEED_FETCH_TIMEOUT: ${MEDIALINK_FEED_FETCH_TIMEOUT:-15s}
+      MEDIALINK_FEED_MAX_BODY_BYTES: ${MEDIALINK_FEED_MAX_BODY_BYTES:-4194304}
+      MEDIALINK_FEED_MAX_ENTRIES: ${MEDIALINK_FEED_MAX_ENTRIES:-50}
+      MEDIALINK_FEED_INBOX_TAG: ${MEDIALINK_FEED_INBOX_TAG:-inbox}
+      # Queue: set MEDIALINK_QUEUE_MARK_DONE=true to mark items done when consumed.
+      MEDIALINK_QUEUE_MARK_DONE: ${MEDIALINK_QUEUE_MARK_DONE:-false}
+    volumes:
+      - medialink-data:/data
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: medialink-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-medialink}
+    volumes:
+      - medialink-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-medialink}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  pocketid:
+    image: ghcr.io/pocket-id/pocket-id:v2
+    container_name: pocketid
+    environment:
+      APP_URL: https://auth.oonraid.com
+      ENCRYPTION_KEY: ${POCKETID_ENCRYPTION_KEY}
+      TRUSTED_PLATFORM: CF-Connecting-IP
+      TRUST_PROXY: "172.16.0.0/12"
+      ALLOW_USER_SIGNUPS: disabled
+      ALLOW_INSECURE_CALLBACK_URLS: "false"
+      ANALYTICS_DISABLED: "true"
+      VERSION_CHECK_DISABLED: "true"
+      UI_CONFIG_DISABLED: "true"
+    volumes:
+      - pocketid-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    restart: unless-stopped
+    depends_on:
+      - medialink
+      - pocketid
+
+volumes:
+  medialink-data:
+  pocketid-data:
+  medialink-pg-data:

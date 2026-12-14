@@ -520,9 +520,11 @@ every container variable is prefixed `MEDIALINK_`.
 [Aiven Runtime](https://aiven.io/docs/products/runtime) next to an
 Aiven-managed PostgreSQL service. Aiven does not deploy an application from an
 `image:` property, so every application service there uses `build:` with a
-Dockerfile from the repository — `deploy/pocketid/Dockerfile` and
-`deploy/cloudflared/Dockerfile` wrap the upstream images in a `FROM`
-instruction for that reason.
+Dockerfile from the repository — `deploy/medialink/Dockerfile` for the app
+itself, and `deploy/pocketid/Dockerfile` and `deploy/cloudflared/Dockerfile`
+wrap the upstream images in a `FROM` instruction for that reason. No
+Dockerfile sits at the repository root because Aiven would detect it as a
+standalone single-application manifest and pick it over the compose file.
 
 The full walkthrough, including the environment variables to set after the
 first scan, is in [`docs/aiven.md`](docs/aiven.md).
@@ -676,11 +678,12 @@ docker compose -f compose.yaml -f compose.dev.yaml watch
 ```
 
 `compose.dev.yaml` (a dev-only override, never pushed to production) watches
-`./cmd`, `./internal`, `./migrations`, `go.mod`, `go.sum`, and `Dockerfile` and
-rebuilds on any change. Changes trigger a rebuild rather than a file sync because
-templates and static assets are embedded into the binary with `go:embed`, so a
-running container can't pick them up without recompiling. The SQLite database
-lives in the `medialink-data` named volume and therefore persists across
+`./cmd`, `./internal`, `./migrations`, `go.mod`, `go.sum`, and
+`./deploy/medialink/Dockerfile` and rebuilds on any change. Changes trigger a
+rebuild rather than a file sync because templates and static assets are
+embedded into the binary with `go:embed`, so a running container can't pick
+them up without recompiling. The SQLite database lives in the `medialink-data`
+named volume and therefore persists across
 rebuilds. The dev override also sets `MEDIALINK_LOG_LEVEL=debug`. Stop with
 Ctrl-C, then `make docker-dev-down` (use `docker compose -f compose.yaml -f
 compose.dev.yaml down -v` to also delete the dev database).
@@ -700,7 +703,7 @@ internal/oidc/            OIDC client: discovery, PKCE, ID token verification
 internal/reenrich/        Bulk metadata backfill (`medialink re-enrich`)
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
-deploy/                   Aiven Runtime manifest and wrapper Dockerfiles
+deploy/                   Aiven Runtime manifest and all Dockerfiles (app + wrappers)
 docs/aiven.md             Aiven Runtime deployment guide
 docs/auth.md              Full passkey/OIDC deployment and verification guide
 docs/feeds.md             Feed subscriptions: pipeline, config and API

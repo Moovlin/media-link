@@ -64,8 +64,9 @@ binary in `bin/`) stays where it is; the rule covers temporary usage only.
   valid alongside OIDC sessions.
 - Deployment: `compose.yaml` (default), `compose.postgres.yaml` (opt-in
   Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher),
-  `deploy/compose.aiven.yaml` (Aiven Runtime manifest, with wrapper
-  Dockerfiles in `deploy/pocketid/` and `deploy/cloudflared/`); docs in
+  `deploy/compose.aiven.yaml` (Aiven Runtime manifest, using the app
+  Dockerfile in `deploy/medialink/` plus wrapper Dockerfiles in
+  `deploy/pocketid/` and `deploy/cloudflared/`); docs in
   `README.md` / `PLAN.md` / `PLAN_WEBUI.md`; passkey/OIDC setup, security and
   verification in `docs/auth.md`; Aiven Runtime deployment in `docs/aiven.md`;
   feature ideas in `docs/ideas/` (one file per idea, grouped by time window);

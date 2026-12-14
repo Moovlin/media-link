@@ -17,5 +17,5 @@ services:
           action: rebuild
         - path: ./go.sum
           action: rebuild
-        - path: ./Dockerfile
+        - path: ./deploy/medialink/Dockerfile
           action: rebuild

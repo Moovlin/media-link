@@ -26,16 +26,29 @@ The default `compose.yaml` stays untouched and remains the local deployment.
 ```
 deploy/
   compose.aiven.yaml        Aiven Runtime manifest
+  medialink/Dockerfile      Media Link itself (built from the repository root)
   pocketid/Dockerfile       FROM ghcr.io/pocket-id/pocket-id:v2
   cloudflared/Dockerfile    FROM cloudflare/cloudflared:latest
-Dockerfile                  Media Link itself (built from the repository root)
 ```
 
 Relative paths in a compose file resolve from the compose file's own directory
 (`deploy/`), and `build.dockerfile` resolves from the build context. So
-`medialink` uses `context: ..` to reach the repository root, where the app
-Dockerfile and the Go sources live; the two wrapper services use `context:
-./pocketid` and `context: ./cloudflared`.
+`medialink` uses `context: ..` to reach the repository root, where the Go
+sources live, and reads its Dockerfile from `deploy/medialink/Dockerfile`; the
+two wrapper services use `context: ./pocketid` and `context: ./cloudflared`.
+
+## Why the Dockerfiles live under deploy/
+
+Aiven scans the repository for manifest files by name. A root-level
+`Dockerfile` is detected as a standalone single-application manifest and is
+offered as the default deployment ahead of the compose manifest. Keeping every
+Dockerfile under `deploy/` leaves `deploy/compose.aiven.yaml` as the only
+candidate the user has to choose.
+
+`build.dockerfile` resolves relative to the build context (the repository
+root), while `context` resolves relative to the compose file's own directory.
+That is why the manifest names `deploy/medialink/Dockerfile` and not
+`medialink/Dockerfile`.
 
 ## Deploy
 
@@ -43,6 +56,8 @@ Dockerfile and the Go sources live; the two wrapper services use `context:
 2. In the Aiven Console: **Runtime** → **Deploy application**.
 3. Select the GitHub account, repository and branch.
 4. Choose `deploy/compose.aiven.yaml` as the manifest file and click **Scan**.
+   The repository has no root `Dockerfile`, so `deploy/compose.aiven.yaml` is
+   the manifest Aiven offers.
 5. Review the detected applications and the suggested PostgreSQL service and
    integration. Aiven ignores the `postgres:17-alpine` version and uses the
    latest stable release; change the plan in the Console if needed.

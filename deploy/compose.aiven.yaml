@@ -13,9 +13,14 @@
 #
 # Paths: relative paths in a compose file resolve from the compose file's own
 # directory (deploy/), and `dockerfile` resolves from the build context.
-#   * medialink builds from the repository root, where the app Dockerfile and
-#     the Go sources live.
+#   * medialink builds from the repository root, where the Go sources live, and
+#     reads its Dockerfile from deploy/medialink/Dockerfile.
 #   * the wrapper services build from their own subdirectory.
+#
+# The app Dockerfile is not at the repository root on purpose: Aiven scans the
+# repository for manifest files by name, so a root-level `Dockerfile` is
+# detected as a standalone single-application manifest and picked ahead of this
+# compose file. Keeping every Dockerfile under deploy/ avoids that.
 #
 # Only named volumes are used: Aiven Runtime is a hosted platform and rejects
 # relative host bind paths.
@@ -25,7 +30,7 @@ services:
   medialink:
     build:
       context: ..
-      dockerfile: Dockerfile
+      dockerfile: deploy/medialink/Dockerfile
       args:
         VERSION: ${VERSION:-dev}
     # Aiven terminates TLS in front of the app and assigns the public domain;
