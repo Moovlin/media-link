@@ -1,0 +1,132 @@
+# Aiven Runtime manifest for Media Link.
+#
+# Deploy: connect the GitHub repo in the Aiven Console, pick this file
+# (deploy/compose.aiven.yaml) as the manifest, then Scan and Deploy.
+#
+# Why this file exists instead of reusing compose.yaml:
+#   * Aiven Runtime does not deploy applications from an `image:` property.
+#     Every application service must use `build:` and point at a Dockerfile in
+#     the repository, so Pocket ID and cloudflared get wrapper Dockerfiles
+#     under deploy/ that use the upstream image in their FROM instruction.
+#   * Aiven scans the repository for manifest files, so a compose file in a
+#     subdirectory is picked up like any other.
+#
+# Paths: relative paths in a compose file resolve from the compose file's own
+# directory (deploy/), and `dockerfile` resolves from the build context.
+#   * medialink builds from the repository root, where the app Dockerfile and
+#     the Go sources live.
+#   * the wrapper services build from their own subdirectory.
+#
+# Only named volumes are used: Aiven Runtime is a hosted platform and rejects
+# relative host bind paths.
+
+services:
+  # --- Application -----------------------------------------------------------
+  medialink:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
+    # Aiven terminates TLS in front of the app and assigns the public domain;
+    # the container port stays 8080. The host side is only used when running
+    # this file locally, hence the overridable value.
+    ports:
+      - "${AIVEN_HOST_PORT:-8080}:8080"
+    depends_on:
+      - postgres
+    environment:
+      MEDIALINK_PORT: "8080"
+      # Aiven provides the PostgreSQL connection URI in this variable because
+      # the value points at the `postgres` service detected below. Postgres
+      # credentials are only available as a complete URI, never as separate
+      # host/user/password variables.
+      MEDIALINK_DB_DRIVER: postgres
+      MEDIALINK_PG_URL: postgres://postgres:postgres@postgres:5432/medialink?sslmode=require
+      # Aiven's PostgreSQL serves TLS, so `require` is the right default here.
+      # It overrides the sslmode parameter of MEDIALINK_PG_URL; set it to
+      # `disable` to run this file against a local Postgres without TLS.
+      MEDIALINK_PG_SSLMODE: ${MEDIALINK_PG_SSLMODE:-require}
+      MEDIALINK_LOG_LEVEL: ${MEDIALINK_LOG_LEVEL:-info}
+      MEDIALINK_LOG_FORMAT: ${MEDIALINK_LOG_FORMAT:-text}
+      MEDIALINK_AUTH_STRATEGIES: ${MEDIALINK_AUTH_STRATEGIES:-token,oidc,proxy}
+      MEDIALINK_TRUSTED_PROXIES: ${MEDIALINK_TRUSTED_PROXIES:-172.16.0.0/12}
+      # Set AUTH_STRATEGIES=token,oidc,proxy in .env to enable passkey login.
+      MEDIALINK_OIDC_ISSUER: https://auth.oonraid.com
+      MEDIALINK_OIDC_CLIENT_ID: ${MEDIALINK_OIDC_CLIENT_ID}
+      MEDIALINK_OIDC_CLIENT_SECRET: ${MEDIALINK_OIDC_CLIENT_SECRET}
+      MEDIALINK_OIDC_REDIRECT_URL: https://media.oonraid.com/auth/oidc/callback
+      MEDIALINK_OIDC_SCOPES: "openid,profile,email"
+      MEDIALINK_SESSION_COOKIE_NAME: ml_session
+      MEDIALINK_SESSION_DURATION: 24h
+      MEDIALINK_SESSION_SECURE: "true"
+      MEDIALINK_SESSION_SAMESITE: ${MEDIALINK_SESSION_SAMESITE:-lax}
+      MEDIALINK_PROXY_USER_HEADERS: ${MEDIALINK_PROXY_USER_HEADERS:-Remote-User,X-Forwarded-User}
+      MEDIALINK_METADATA_FETCH_ENABLED: ${MEDIALINK_METADATA_FETCH_ENABLED:-true}
+      MEDIALINK_METADATA_FETCH_ON_CREATE: ${MEDIALINK_METADATA_FETCH_ON_CREATE:-false}
+      # Notifications: set MEDIALINK_NOTIFY_WEBHOOK_URL (required) to enable.
+      MEDIALINK_NOTIFY_ENABLED: ${MEDIALINK_NOTIFY_ENABLED:-false}
+      MEDIALINK_NOTIFY_THRESHOLD: ${MEDIALINK_NOTIFY_THRESHOLD:-20}
+      MEDIALINK_NOTIFY_WEBHOOK_URL: ${MEDIALINK_NOTIFY_WEBHOOK_URL}
+      MEDIALINK_NOTIFY_COOLDOWN: ${MEDIALINK_NOTIFY_COOLDOWN:-1h}
+      MEDIALINK_NOTIFY_CHECK_INTERVAL: ${MEDIALINK_NOTIFY_CHECK_INTERVAL:-5m}
+      MEDIALINK_NOTIFY_TIMEOUT: ${MEDIALINK_NOTIFY_TIMEOUT:-10s}
+      # Feeds: set MEDIALINK_FEED_ENABLED=true to start the background poller.
+      MEDIALINK_FEED_ENABLED: ${MEDIALINK_FEED_ENABLED:-false}
+      MEDIALINK_FEED_INTERVAL: ${MEDIALINK_FEED_INTERVAL:-30m}
+      MEDIALINK_FEED_FETCH_TIMEOUT: ${MEDIALINK_FEED_FETCH_TIMEOUT:-15s}
+      MEDIALINK_FEED_MAX_BODY_BYTES: ${MEDIALINK_FEED_MAX_BODY_BYTES:-4194304}
+      MEDIALINK_FEED_MAX_ENTRIES: ${MEDIALINK_FEED_MAX_ENTRIES:-50}
+      MEDIALINK_FEED_INBOX_TAG: ${MEDIALINK_FEED_INBOX_TAG:-inbox}
+      # Queue: set MEDIALINK_QUEUE_MARK_DONE=true to mark items done when consumed.
+      MEDIALINK_QUEUE_MARK_DONE: ${MEDIALINK_QUEUE_MARK_DONE:-false}
+    volumes:
+      - medialink-data:/data
+    restart: unless-stopped
+
+  # --- Aiven-managed data services -------------------------------------------
+  # Detected by image name and created as an Aiven for PostgreSQL service; the
+  # version below is ignored and the latest stable one is used.
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: medialink
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - medialink-pg-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  # --- Supporting applications ------------------------------------------------
+  pocketid:
+    build:
+      context: ./pocketid
+      dockerfile: Dockerfile
+    environment:
+      APP_URL: https://auth.oonraid.com
+      ENCRYPTION_KEY: ${POCKETID_ENCRYPTION_KEY}
+      TRUSTED_PLATFORM: CF-Connecting-IP
+      TRUST_PROXY: "172.16.0.0/12"
+      ALLOW_USER_SIGNUPS: disabled
+      ALLOW_INSECURE_CALLBACK_URLS: "false"
+      ANALYTICS_DISABLED: "true"
+      VERSION_CHECK_DISABLED: "true"
+      UI_CONFIG_DISABLED: "true"
+    volumes:
+      - pocketid-data:/app/data
+    restart: unless-stopped
+
+  cloudflared:
+    build:
+      context: ./cloudflared
+      dockerfile: Dockerfile
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    restart: unless-stopped
+    depends_on:
+      - medialink
+      - pocketid
+
+volumes:
+  medialink-data:
+  medialink-pg-data:
+  pocketid-data:

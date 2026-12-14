@@ -63,7 +63,10 @@ binary in `bin/`) stays where it is; the rule covers temporary usage only.
 - Auth strategies are `token`, `oidc` (Pocket ID) and `proxy`; API tokens remain
   valid alongside OIDC sessions.
 - Deployment: `compose.yaml` (default), `compose.postgres.yaml` (opt-in
-  Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher); docs in
+  Postgres), `compose.dev.yaml` (dev-only live-rebuild watcher),
+  `deploy/compose.aiven.yaml` (Aiven Runtime manifest, with wrapper
+  Dockerfiles in `deploy/pocketid/` and `deploy/cloudflared/`); docs in
   `README.md` / `PLAN.md` / `PLAN_WEBUI.md`; passkey/OIDC setup, security and
-  verification in `docs/auth.md`; feature ideas in `docs/ideas/` (one file per
-  idea, grouped by time window); secret-free env template in `.env.example`.
+  verification in `docs/auth.md`; Aiven Runtime deployment in `docs/aiven.md`;
+  feature ideas in `docs/ideas/` (one file per idea, grouped by time window);
+  secret-free env template in `.env.example`.

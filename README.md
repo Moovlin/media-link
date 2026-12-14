@@ -514,6 +514,19 @@ Secrets live in `.env` (gitignored); `.env.example` is a blank template.
 The full Media Link variable reference is in the Configuration section above;
 every container variable is prefixed `MEDIALINK_`.
 
+### Deploy to Aiven Runtime
+
+`deploy/compose.aiven.yaml` deploys Media Link to
+[Aiven Runtime](https://aiven.io/docs/products/runtime) next to an
+Aiven-managed PostgreSQL service. Aiven does not deploy an application from an
+`image:` property, so every application service there uses `build:` with a
+Dockerfile from the repository — `deploy/pocketid/Dockerfile` and
+`deploy/cloudflared/Dockerfile` wrap the upstream images in a `FROM`
+instruction for that reason.
+
+The full walkthrough, including the environment variables to set after the
+first scan, is in [`docs/aiven.md`](docs/aiven.md).
+
 ### Compose additions
 
 `compose.yaml` already contains these services; the abbreviated snippet shows
@@ -604,6 +617,8 @@ were verified separately):
   `/auth/oidc/callback` and `POST /auth/oidc/logout` are mounted.
 - `docker compose config` — the three services and two named volumes resolve;
   no secret is baked into `compose.yaml`.
+- `docker compose -f deploy/compose.aiven.yaml config` — the four services and
+  three named volumes resolve; no secret is baked into the Aiven manifest.
 - `go test ./... && go vet ./... && go build ./...` — documentation changes
   must not break the build or tests.
 - At runtime: `curl https://media.oonraid.com/healthz` returns `{"status":"ok"}`
@@ -685,6 +700,8 @@ internal/oidc/            OIDC client: discovery, PKCE, ID token verification
 internal/reenrich/        Bulk metadata backfill (`medialink re-enrich`)
 internal/store/           Store interface, migrations, dialects, SQL implementation
 migrations/{sqlite,postgres}/  Embedded schema migrations
+deploy/                   Aiven Runtime manifest and wrapper Dockerfiles
+docs/aiven.md             Aiven Runtime deployment guide
 docs/auth.md              Full passkey/OIDC deployment and verification guide
 docs/feeds.md             Feed subscriptions: pipeline, config and API
 docs/ideas/               Feature ideas, one file per idea, by time window
