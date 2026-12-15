@@ -761,6 +761,49 @@ test("a restored card is not removed by a stale exit timer", async function () {
     "and it is no longer animating out");
 });
 
+// 20. A thumbnail that appears in another tab lands in the card's title row.
+// The thumbnail sits beside the title (not below it), so the card still
+// leads with the title after the swap.
+test("a thumbnail added in another tab lands beside the title", async function () {
+  const env = bootSync({ items: [item("a")] });
+  await settle(2);
+  const doc = env.w.document;
+  const card = doc.querySelector('#items [data-card-id="a"]');
+  assert.strictEqual(card.querySelector(".card-media"), null, "the card starts without a thumbnail");
+
+  env.server.items[0].thumbnail_url = "https://example.com/x.jpg";
+  env.change();
+  env.tick();
+  await settle(2);
+
+  const media = card.querySelector(".card-body > .card-media");
+  assert.ok(media, "the thumbnail is added inside the card body");
+  assert.strictEqual(card.querySelector(":scope > .card-media"), null,
+    "the thumbnail is not a sibling of the body");
+  assert.ok(card.querySelector(".card-body > h3"), "the title is still there");
+  assert.ok(media.querySelector("a.thumb-link img.thumbnail"),
+    "the thumbnail keeps its link to the item's URL");
+});
+
+// 21. A thumbnail that goes away in another tab is removed with the body
+// swap, and the card keeps its title.
+test("a thumbnail removed in another tab disappears from the card", async function () {
+  const env = bootSync({ items: [item("a", { thumbnail_url: "https://example.com/x.jpg" })] });
+  await settle(2);
+  const doc = env.w.document;
+  const card = doc.querySelector('#items [data-card-id="a"]');
+  assert.ok(card.querySelector(".card-body > .card-media"), "the card starts with a thumbnail");
+
+  env.server.items[0].thumbnail_url = "";
+  env.change();
+  env.tick();
+  await settle(2);
+
+  assert.strictEqual(card.querySelector(".card-media"), null, "the thumbnail is gone");
+  assert.ok(card.querySelector(".card-body > h3"), "the title is still there");
+  assert.ok(card.querySelector(".card-body > .item-actions"), "the actions are still there");
+});
+
 (async function () {
   console.log("cross-tab change sync behavioral tests:");
   for (const [name, fn] of tests) {

@@ -291,12 +291,32 @@ test("the fetched thumbnail is a link to the item's URL", async function () {
   await flush();
   await new Promise(function (r) { setTimeout(r, 50); });
 
-  const link = cards(w)[0].querySelector(".card-media a.thumb-link");
+  const card = cards(w)[0];
+  const link = card.querySelector(".card-media a.thumb-link");
   assert.ok(link, "the inserted thumbnail is wrapped in a link");
   assert.strictEqual(link.getAttribute("href"), "https://example.com/a",
     "the thumbnail links to the item's URL");
   assert.strictEqual(link.getAttribute("target"), "_blank",
     "the thumbnail opens in a new tab");
+});
+
+test("a fetched thumbnail lands beside the title, not below it", async function () {
+  const w = boot([
+    { items: [item("a")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  const card = cards(w)[0];
+  // The thumbnail belongs to the body's title row: inside the body, and
+  // never a sibling of it. The card's CSS grid places it beside the title
+  // from that position.
+  assert.ok(card.querySelector(".card-body > .card-media"),
+    "the fetched thumbnail is a child of the card body");
+  assert.strictEqual(card.querySelector(":scope > .card-media"), null,
+    "the fetched thumbnail is not a sibling of the card body");
+  assert.ok(card.querySelector(".card-body > h3"),
+    "the title is still a child of the card body");
 });
 
 test("only the newly loaded page is auto-fetched, the earlier page is not repeated", async function () {

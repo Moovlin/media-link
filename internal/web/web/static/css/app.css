@@ -1005,21 +1005,71 @@ select[multiple] {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 1.1rem 1.25rem;
+  padding: 0.9rem 1rem;
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 0.75rem;
   transition: border-color var(--t-fast) var(--ease-out),
     transform var(--t-fast) var(--ease-out),
     box-shadow var(--t-fast) var(--ease-out);
 }
 
+/* The title is the card's lead element. It is the largest type on the card
+   and the first thing the eye lands on, so the thumbnail beside it is a
+   quiet accent rather than a competing image.
+
+   The body is a two-column grid: the thumbnail takes the first column of
+   the first row, the title the second, and everything below spans both.
+   The title stays a direct child of the body (the layout tests rely on
+   that), so the row is made by the grid rather than by a wrapper. */
 .card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 0.75rem;
+  row-gap: 0.6rem;
   min-width: 0;
+}
+
+/* Everything under the title row spans the full width of the card. Only the
+   title and the thumbnail are placed in the grid; the rest of the body
+   (meta, tags, description, actions) flows below and spans both columns. */
+.card-body > * {
+  grid-column: 1 / -1;
+}
+
+/* The title sits in the second column, beside the thumbnail. */
+.card-body > h3 {
+  grid-column: 2;
+  grid-row: 1;
+  /* No bottom margin: the grid's row gap already separates the title row
+     from the rest, and a margin here would make the thumbnail beside it
+     taller than the title itself. */
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+/* An item without a thumbnail has no picture beside its title, so the title
+   takes the whole width and lines up with the rest of the card. Without this
+   the first column would collapse but its gap would still push the title
+   right, leaving the title hanging past the row below it. */
+.card-body:not(:has(> .card-media)) > h3 {
+  grid-column: 1 / -1;
+}
+
+.card-body > .card-media {
+  grid-column: 1;
+  grid-row: 1;
+  /* The thumbnail matches the height of the title beside it, up to its own
+     maximum: a one-line title gets a one-line thumbnail, so the picture never
+     hangs below the words. */
+  height: 100%;
+  max-height: 56px;
+  align-self: start;
 }
 
 .item-card:hover {
@@ -1028,14 +1078,17 @@ select[multiple] {
   box-shadow: var(--shadow);
 }
 
+/* The thumbnail is a small accent beside the title, not the card's main
+   image: the title is what the user scans for, so the picture stays quiet.
+   Its size is set by the title row of the body grid (see
+   .card-body > .card-media), which keeps the two the same height. */
 .card-media {
   position: relative;
-  aspect-ratio: 1 / 1;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
-  flex-shrink: 0;
+  width: 56px;
 }
 
 .skeleton {
@@ -1080,11 +1133,7 @@ select[multiple] {
   }
 }
 
-.item-card h3 {
-  margin: 0 0 0.4rem;
-  font-size: 1.05rem;
-}
-
+/* The title's link takes the card's text colour and the accent on hover. */
 .item-card h3 a {
   color: var(--text);
 }
@@ -2434,17 +2483,18 @@ select[multiple] {
     width: 100%;
   }
 
-  /* small square thumbnail beside the card content */
-  .item-card {
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 0.85rem;
+  /* on a narrow screen the title is a touch smaller and the thumbnail with
+     it, so the title still reads first */
+  .card-media {
+    width: 48px;
   }
 
-  .card-media {
-    width: 80px;
-    flex: 0 0 80px;
-    align-self: flex-start;
+  .card-body > .card-media {
+    max-height: 48px;
+  }
+
+  .card-body > h3 {
+    font-size: 1.2rem;
   }
 
   /* tags and feeds tables fit narrow screens */
@@ -2559,25 +2609,8 @@ select[multiple] {
     grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
   }
 
-  /* one item per row: square thumbnail beside the content */
-  .item-card {
-    flex-direction: row;
-    align-items: flex-start;
-  }
-
-  .card-media {
-    width: 180px;
-    flex: 0 0 180px;
-  }
-
-  .card-body {
-    flex: 1;
-  }
-
-  .item-card h3 {
-    margin-bottom: 0;
-  }
-
+  /* The card is a single column at every width, so the base rules already
+     say this; only the action row needs its own spacing here. */
   .item-card .item-actions {
     margin-top: 0;
   }

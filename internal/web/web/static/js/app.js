@@ -1648,12 +1648,8 @@
     // The card body (which contains the status badge and its menu) is about
     // to be swapped out, so close any menu still open inside it first.
     closeOpenStatusMenuIn(card);
-    var media = card.querySelector(".card-media");
-    var newMedia = node.querySelector(".card-media");
-    if (media && newMedia) media.replaceWith(newMedia);
-    else if (media) media.remove();
-    else if (newMedia) card.insertBefore(newMedia, card.firstChild);
-
+    // The thumbnail lives inside the body, so replacing the body brings the
+    // media along with it: there is nothing to swap separately.
     var body = card.querySelector(".card-body");
     var newBody = node.querySelector(".card-body");
     if (body && newBody) body.replaceWith(newBody);
@@ -2412,9 +2408,12 @@
     // The identity and signature live on the card so a later cross-tab poll can
     // match it to the new data without rebuilding the node the user is looking
     // at. itemSignature is hoisted from the diff section below.
+    // The thumbnail lives inside the body, not beside it: the body is a grid
+    // whose first row is the thumbnail and the title, so the picture sits
+    // next to the title instead of competing with it.
     return '<div class="item-card" data-card-id="' + esc(item.id) +
-      '" data-card-signature="' + esc(itemSignature(item)) + '">' + media +
-      '<div class="card-body">' + parts.filter(Boolean).join("") + "</div></div>";
+      '" data-card-signature="' + esc(itemSignature(item)) + '">' +
+      '<div class="card-body">' + media + parts.filter(Boolean).join("") + "</div></div>";
   }
 
   function wireCardActions() { /* delegation handles clicks on #items */ }
@@ -2513,7 +2512,11 @@
       var img = '<img class="thumbnail" src="' + esc(thumbnailURL) + '" alt="" loading="lazy">';
       media.innerHTML = '<div class="skeleton"></div>' +
         (itemURL ? '<a class="thumb-link" href="' + esc(itemURL) + '" target="_blank" rel="noopener">' + img + "</a>" : img);
-      card.insertBefore(media, card.firstChild);
+      // The media slot belongs to the body's title row, so it is added there
+      // rather than to the card itself.
+      var body = card.querySelector(".card-body");
+      if (!body) return;
+      body.insertBefore(media, body.firstChild);
     }
     initThumbnails();
   }
@@ -2692,6 +2695,10 @@
     var desc = card.querySelector(".card-body > .description");
     if (desc && updated.description) desc.textContent = updated.description;
     if (updated.thumbnail_url) applyThumbnail(card, updated.thumbnail_url, (cached || {}).url);
+    // The card's contents just changed, so its signature has to change too:
+    // a later poll that brings the same values back would otherwise see an
+    // unchanged card and leave the stale content on screen.
+    if (cached) card.setAttribute("data-card-signature", itemSignature(cached));
   }
 
   // fetchMetadataForCreate pre-fills the create form without saving anything
@@ -4352,8 +4359,8 @@
       ? '<h3><a' + linkAttrs + '>' + esc(item.title) + "</a></h3>"
       : "<h3>" + esc(item.title) + "</h3>";
     return '<div class="item-card inbox-card" data-inbox-id="' + esc(item.id) + '">' +
-      media +
       '<div class="card-body">' +
+      media +
       title +
       '<div class="meta"><div class="row">' +
       statusMenuHTML(item) +
