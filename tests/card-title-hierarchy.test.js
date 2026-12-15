@@ -105,12 +105,26 @@ function boot() {
   assert.ok(descSize < titleSize, "the description is smaller than the title");
 
   // --- the thumbnail is a small accent, not a large block ---
-  const baseMedia = CSS.match(/\n\.card-media \{([^}]*)\}/)[1];
-  const mediaWidth = parseInt(baseMedia.match(/width:\s*(\d+)px/)[1], 10);
-  assert.ok(mediaWidth <= 64,
-    "the thumbnail is at most 64px wide (got " + mediaWidth + "px)");
-  assert.ok(!/aspect-ratio/.test(baseMedia),
+  // The picture is 40x30: the 4:3 shape of the pictures it holds, so the
+  // crop to fit takes almost nothing off them, and small enough that it
+  // cannot out-shout the title.
+  const gridMedia = CSS.match(/\.card-body > \.card-media \{([^}]*)\}/)[1];
+  const mediaWidth = parseInt(gridMedia.match(/width:\s*(\d+)px/)[1], 10);
+  const mediaMax = parseInt(gridMedia.match(/max-height:\s*(\d+)px/)[1], 10);
+  assert.ok(mediaWidth <= 48,
+    "the thumbnail is at most 48px wide (got " + mediaWidth + "px)");
+  assert.ok(mediaMax <= 40,
+    "the thumbnail is at most 40px tall (got " + mediaMax + "px)");
+  assert.ok(!/aspect-ratio/.test(gridMedia),
     "the thumbnail is no longer a fixed square that can out-size the title");
+
+  // The title is at least as tall as the thumbnail, so a short title still
+  // gives the picture a row to sit in.
+  const titleMin = parseInt(
+    CSS.match(/\.card-body > h3 \{[^}]*min-height:\s*(\d+)px/)[1], 10
+  );
+  assert.ok(titleMin >= mediaMax,
+    "the title is at least as tall as the thumbnail");
 
   // The body is a grid: the title and the thumbnail share its first row and
   // everything else spans the full width.
@@ -120,10 +134,14 @@ function boot() {
     "the rest of the body spans the full width of the card");
 
   // --- a card without a thumbnail lines its title up with the rest ---
-  // Otherwise the title would start a column-gap to the right of the row
-  // below it, because the empty thumbnail column would still take its gap.
-  assert.ok(/\.card-body:not\(:has\(> \.card-media\)\) > h3 \{[^}]*grid-column:\s*1 \/ -1/.test(CSS),
-    "a card without a thumbnail spans its title across the full width");
+  // The space between the picture and the title is the picture's own right
+  // margin, not a column gap: a gap would also be applied to the empty
+  // first column of a card with no picture, pushing its title to the right
+  // of the row below it.
+  assert.ok(/\.card-body \{[^}]*column-gap:\s*0/.test(CSS),
+    "the card body has no column gap");
+  assert.ok(/\.card-body > \.card-media \{[^}]*margin-right:\s*0\.75rem/.test(CSS),
+    "the gap between the thumbnail and the title is the thumbnail's own margin");
 
   console.log("  ok - the thumbnail sits in the body's title row, not beside it");
   console.log("  ok - the title stays a direct child of the card body");

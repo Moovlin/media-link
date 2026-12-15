@@ -1007,9 +1007,6 @@ select[multiple] {
   border-radius: var(--radius);
   padding: 0.9rem 1rem;
   box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
   transition: border-color var(--t-fast) var(--ease-out),
     transform var(--t-fast) var(--ease-out),
     box-shadow var(--t-fast) var(--ease-out);
@@ -1027,7 +1024,11 @@ select[multiple] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  column-gap: 0.75rem;
+  /* No column gap: the space between the thumbnail and the title is the
+     thumbnail's own right margin. A gap would also be applied to the empty
+     first column of a card without a thumbnail, pushing its title to the
+     right of the rows below it. */
+  column-gap: 0;
   row-gap: 0.6rem;
   min-width: 0;
 }
@@ -1047,29 +1048,29 @@ select[multiple] {
      from the rest, and a margin here would make the thumbnail beside it
      taller than the title itself. */
   margin: 0;
+  /* The title is at least as tall as the thumbnail, so a short title still
+     gives the picture a row to sit in. */
+  min-height: 30px;
   font-size: 1.3rem;
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.25;
 }
 
-/* An item without a thumbnail has no picture beside its title, so the title
-   takes the whole width and lines up with the rest of the card. Without this
-   the first column would collapse but its gap would still push the title
-   right, leaving the title hanging past the row below it. */
-.card-body:not(:has(> .card-media)) > h3 {
-  grid-column: 1 / -1;
-}
-
+/* The thumbnail is a small accent beside the title, not the card's main
+   image. It is 40x30, the 4:3 shape of the pictures it holds, so the crop
+   to fit takes almost nothing off them. */
 .card-body > .card-media {
   grid-column: 1;
   grid-row: 1;
-  /* The thumbnail matches the height of the title beside it, up to its own
-     maximum: a one-line title gets a one-line thumbnail, so the picture never
-     hangs below the words. */
+  /* The gap between the picture and the title is this margin, so a card
+     without a picture has none and its title lines up with the rest. */
+  margin-right: 0.75rem;
+  width: 40px;
+  /* The picture fills the title's row but never grows past its own height,
+     so it never hangs below the words. */
   height: 100%;
-  max-height: 56px;
-  align-self: start;
+  max-height: 30px;
 }
 
 .item-card:hover {
@@ -1078,17 +1079,13 @@ select[multiple] {
   box-shadow: var(--shadow);
 }
 
-/* The thumbnail is a small accent beside the title, not the card's main
-   image: the title is what the user scans for, so the picture stays quiet.
-   Its size is set by the title row of the body grid (see
-   .card-body > .card-media), which keeps the two the same height. */
+/* The media slot's frame: the picture fills it, cropped to fit. */
 .card-media {
   position: relative;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
-  width: 56px;
 }
 
 .skeleton {
@@ -2483,16 +2480,8 @@ select[multiple] {
     width: 100%;
   }
 
-  /* on a narrow screen the title is a touch smaller and the thumbnail with
-     it, so the title still reads first */
-  .card-media {
-    width: 48px;
-  }
-
-  .card-body > .card-media {
-    max-height: 48px;
-  }
-
+  /* on a narrow screen the title is a touch smaller, so the title still
+     reads first; the thumbnail keeps its size */
   .card-body > h3 {
     font-size: 1.2rem;
   }

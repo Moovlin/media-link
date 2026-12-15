@@ -319,6 +319,32 @@ test("a fetched thumbnail lands beside the title, not below it", async function 
     "the title is still a child of the card body");
 });
 
+test("a fetched thumbnail does not freeze the card's signature", async function () {
+  // The fetch merges the new thumbnail into the card. The card's signature
+  // must keep describing the SERVER's data, not the client's half-updated
+  // copy: the server bumps updated_at on a fetch, and the next poll
+  // compares that against the signature. If the client wrote its own
+  // (older) updated_at into the signature, the poll would see no change
+  // and leave the card as it is.
+  const w = boot([
+    { items: [item("a")], next_cursor: null, has_more: false }
+  ]);
+  await flush();
+  await new Promise(function (r) { setTimeout(r, 50); });
+
+  const card = cards(w)[0];
+  assert.ok(card.querySelector(".thumbnail"), "the thumbnail was fetched");
+  const signature = card.getAttribute("data-card-signature");
+  assert.ok(signature, "the card carries a signature");
+
+  // The signature must not claim a thumbnail the server has not reported
+  // yet: the server's copy still has none.
+  const before = w.document.getElementById("items").textContent;
+  assert.ok(before.length > 0, "the card is rendered");
+  assert.strictEqual(signature.indexOf("https://img/a.jpg"), -1,
+    "the signature still describes the server's item, not the fetched one");
+});
+
 test("only the newly loaded page is auto-fetched, the earlier page is not repeated", async function () {
   const w = boot([
     { items: [item("a")], next_cursor: "c1", has_more: true },

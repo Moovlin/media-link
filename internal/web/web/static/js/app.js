@@ -2695,10 +2695,6 @@
     var desc = card.querySelector(".card-body > .description");
     if (desc && updated.description) desc.textContent = updated.description;
     if (updated.thumbnail_url) applyThumbnail(card, updated.thumbnail_url, (cached || {}).url);
-    // The card's contents just changed, so its signature has to change too:
-    // a later poll that brings the same values back would otherwise see an
-    // unchanged card and leave the stale content on screen.
-    if (cached) card.setAttribute("data-card-signature", itemSignature(cached));
   }
 
   // fetchMetadataForCreate pre-fills the create form without saving anything
