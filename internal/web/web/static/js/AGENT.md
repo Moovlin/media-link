@@ -240,4 +240,16 @@ Vanilla JavaScript for the UI (no build step).
 Keep all API calls going through `api.js` so auth headers and base-path prefixing
 stay consistent. Escape any server data inserted into `innerHTML`.
 
+- `hide()` takes an element **id**, but the Escape handler closes the open
+  modals with `querySelectorAll(".modal-overlay:not([hidden])").forEach(hide)`,
+  and `forEach` hands it the *element*. `hide` therefore accepts either: an
+  element is used as it is, an id is looked up. Without that, Escape closed
+  nothing at all — `getElementById(element)` finds no element.
+- The Escape handler only touches `#filter-advanced` and `#f-toggle` after
+  looking them up. They exist on the list page only, so reading `.hidden` off
+  the missing one threw a `TypeError` on every Escape on the other pages.
+- A modal overlay covers the whole viewport (`position: fixed; inset: 0`), so
+  only one modal is ever reachable and the shared `deletingId` cannot be
+  confused by a second one being opened behind it.
+
 Temporary files go under `/tmp/media-link/` — see the root `AGENT.md`.

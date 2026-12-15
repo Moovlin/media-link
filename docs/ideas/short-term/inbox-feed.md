@@ -294,6 +294,21 @@ Two details made the shared flow work from the inbox:
   place (`dropInboxItem`), which also keeps the rest of the pass's cards and
   the user's pending tag ticks intact.
 
+Putting a modal on the inbox page surfaced two pre-existing bugs in the shared
+keyboard handling, both fixed:
+
+- **Escape threw on the inbox page.** The Escape handler read `.hidden` off
+  `#filter-advanced`, which only exists on the list page, so the property
+  access threw a `TypeError` on every Escape there. The filter panel is now
+  looked up before it is touched.
+- **Escape never closed any modal, on any page.** `hide(id)` takes an element
+  id, but the handler closed the open modals with
+  `querySelectorAll(...).forEach(hide)`, and `forEach` passes the *element*,
+  not its id — so `getElementById` was called with an element and found
+  nothing. `hide` now accepts either an id or an element. This one had been
+  broken since the modal was introduced; the inbox only made it visible,
+  because it is the first page with a modal and no filter panel.
+
 ### Known gap
 
 None outstanding. The earlier gap — no way to move an existing item into the
@@ -357,7 +372,8 @@ about the order the two inputs arrive in:
 - `tests/inbox-ignore.test.js` — the "Ignore" button is on every inbox card;
   it opens the delete confirmation, which names the item's title rather than
   its id; confirming deletes the item and takes the card out of the queue; a
-  failed delete and a cancelled confirmation both leave the card alone; and
-  "Ignore" does not collide with "Apply tags" or "Done".
+  failed delete and a cancelled confirmation both leave the card alone; Escape
+  closes the confirmation without throwing; and "Ignore" does not collide with
+  "Apply tags" or "Done".
 - `tests/tag-picker.test.js` — the picker draws the item's tags checked, and
   saving the edit modal keeps them.

@@ -425,6 +425,39 @@ function click(w, el) {
     console.log("  ok - Done still patches the item and never calls deleteItem");
   }
 
+  // ---- Escape closes the confirmation without throwing ----
+  // The inbox page has no filter panel, so the Escape handler must not read
+  // .hidden off the missing #filter-advanced. It used to, which threw a
+  // TypeError on every Escape on the inbox page.
+  {
+    const b = boot({
+      items: [item("a", { title: "Old Blog Post", tags: ["inbox"], tag_ids: ["t0"] })],
+      tags: [{ id: "t0", name: "inbox" }]
+    });
+    await settle(b.w);
+    await settle(b.w);
+
+    const w = b.w;
+    const modal = w.document.getElementById("delete-modal");
+    click(w, w.document.querySelector('[data-inbox-ignore="a"]'));
+    await settle(w);
+    assert.strictEqual(modal.hidden, false, "the confirmation is open");
+
+    // An uncaught error in the handler surfaces as a jsdom error.
+    let thrown = null;
+    w.addEventListener("error", function (e) { thrown = e.error || e.message; });
+    w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle(w);
+
+    assert.strictEqual(thrown, null, "Escape does not throw on the inbox page");
+    assert.strictEqual(modal.hidden, true, "Escape closes the confirmation");
+    assert.ok(w.document.querySelector('[data-inbox-id="a"]'),
+      "the card is still in the queue after Escape");
+
+    w.close();
+    console.log("  ok - Escape closes the confirmation and does not throw");
+  }
+
   console.log("done.");
 })().catch(function (err) {
   console.error(err);

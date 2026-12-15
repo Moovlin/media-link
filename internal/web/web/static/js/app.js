@@ -1092,9 +1092,15 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         document.querySelectorAll(".modal-overlay:not([hidden])").forEach(hide);
-        if (!document.querySelector(".modal-overlay:not([hidden])") && !document.getElementById("filter-advanced").hidden) {
+        // The filter panel only exists on the list page, so it is looked up
+        // before it is touched. The inbox has a modal of its own (the shared
+        // delete confirmation) but no filter panel, and reading .hidden off a
+        // missing element would throw on every Escape there.
+        var advanced = document.getElementById("filter-advanced");
+        var toggle = document.getElementById("f-toggle");
+        if (advanced && toggle && !document.querySelector(".modal-overlay:not([hidden])") && !advanced.hidden) {
           setFiltersOpen(false);
-          document.getElementById("f-toggle").focus();
+          toggle.focus();
         }
       }
     });
@@ -1153,7 +1159,13 @@
   }
 
   function hide(id) {
-    if (id === "create-modal") {
+    // The argument is usually an element id, but the Escape handler hands it
+    // the element itself (Array.forEach passes the item). Both are accepted,
+    // so Escape can close every open modal.
+    var el = (id && id.id) ? id : document.getElementById(id);
+    if (!el) return;
+    var name = el.id;
+    if (name === "create-modal") {
       cancelCreateMetadataFetch();
       cancelCreateTagSuggestions();
       createOnEmptyPending = false;
@@ -1161,9 +1173,8 @@
     }
     // Closing the review panel has to be remembered: the next refresh would
     // otherwise open it again over the user's work.
-    if (id === "inbox-review") inboxReviewOpen = false;
-    var el = document.getElementById(id);
-    if (el) el.hidden = true;
+    if (name === "inbox-review") inboxReviewOpen = false;
+    el.hidden = true;
   }
 
   // ---- routing ----
