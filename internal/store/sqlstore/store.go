@@ -444,22 +444,12 @@ func inClause(values []string) (string, []any) {
 	return strings.Join(placeholders, ","), args
 }
 
-// ListItems returns a filtered, cursor-paginated page of items.
-func (s *SQLStore) ListItems(ctx context.Context, f model.ItemFilter) (*model.Page[model.Item], error) {
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-
-	expr, key := sortExpression(f.Sort)
-	direction := strings.ToUpper(f.Order)
-	if direction != "ASC" && direction != "DESC" {
-		direction = "DESC"
-	}
-
+// itemFilterConditions builds the WHERE clauses shared by list and statistics
+// queries, so both endpoints interpret a filter the same way. It references
+// items through the "i" alias, which every caller must provide. Cursor
+// pagination is deliberately not part of it: a cursor selects a page, not the
+// set of items a filter describes.
+func itemFilterConditions(f model.StatsFilter) ([]string, []any) {
 	var conditions []string
 	var args []any
 
@@ -479,6 +469,9 @@ func (s *SQLStore) ListItems(ctx context.Context, f model.ItemFilter) (*model.Pa
 		args = append(args, values...)
 	}
 	for _, tag := range f.Tags {
+		// The subquery aliases its tables with mt/t while callers may alias
+		// media_items i only; the reference to i.id is the correlation to the
+		// outer row.
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
 			WHERE mt.media_item_id = i.id AND t.name = ?)`)
@@ -492,6 +485,33 @@ func (s *SQLStore) ListItems(ctx context.Context, f model.ItemFilter) (*model.Pa
 		conditions = append(conditions, "i.rating <= ?")
 		args = append(args, *f.MaxRating)
 	}
+	return conditions, args
+}
+
+// ListItems returns a filtered, cursor-paginated page of items.
+func (s *SQLStore) ListItems(ctx context.Context, f model.ItemFilter) (*model.Page[model.Item], error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	expr, key := sortExpression(f.Sort)
+	direction := strings.ToUpper(f.Order)
+	if direction != "ASC" && direction != "DESC" {
+		direction = "DESC"
+	}
+
+	conditions, args := itemFilterConditions(model.StatsFilter{
+		Query:     f.Query,
+		Types:     f.Types,
+		Statuses:  f.Statuses,
+		Tags:      f.Tags,
+		MinRating: f.MinRating,
+		MaxRating: f.MaxRating,
+	})
 	if f.Cursor != "" {
 		cursor, err := decodeCursor(f.Cursor)
 		if err != nil {
@@ -845,49 +865,88 @@ func (s *SQLStore) TouchSession(ctx context.Context, id string, at time.Time) er
 	return err
 }
 
-// Stats computes aggregate counts for the statistics endpoint.
+// Stats computes aggregate counts for the statistics endpoint over the whole
+// library. It delegates to StatsFiltered with an empty filter so that both
+// endpoints share one query path.
 func (s *SQLStore) Stats(ctx context.Context) (*model.Stats, error) {
+	return s.StatsFiltered(ctx, model.StatsFilter{})
+}
+
+// StatsFiltered computes aggregate counts for the statistics endpoint over the
+// items that match the filter. The filter conditions are the same ones
+// ListItems applies, so a type bar built from these counts matches the list
+// the user is looking at.
+func (s *SQLStore) StatsFiltered(ctx context.Context, filter model.StatsFilter) (*model.Stats, error) {
 	stats := &model.Stats{
 		ByType:   []model.CountByValue{},
 		ByStatus: []model.CountByValue{},
 		ByTag:    []model.CountByValue{},
 	}
 
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM media_items").Scan(&stats.TotalItems); err != nil {
+	conditions, args := itemFilterConditions(filter)
+	where := ""
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
+	}
+
+	if err := s.db.QueryRowContext(ctx,
+		s.dialect.Query("SELECT COUNT(*) FROM media_items i"+where), args...,
+	).Scan(&stats.TotalItems); err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tags").Scan(&stats.TotalTags); err != nil {
+
+	// total_tags counts only tags carried by an item in the filtered set, so
+	// the overview agrees with the tags visible in the filtered list.
+	if err := s.db.QueryRowContext(ctx,
+		s.dialect.Query(`SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt
+			JOIN media_items i ON i.id = mt.media_item_id`+where), args...,
+	).Scan(&stats.TotalTags); err != nil {
 		return nil, err
 	}
 
 	var avg sql.NullFloat64
-	if err := s.db.QueryRowContext(ctx, "SELECT AVG(rating), COUNT(rating) FROM media_items").Scan(&avg, &stats.RatedItems); err != nil {
+	if err := s.db.QueryRowContext(ctx,
+		s.dialect.Query("SELECT AVG(i.rating), COUNT(i.rating) FROM media_items i"+where), args...,
+	).Scan(&avg, &stats.RatedItems); err != nil {
 		return nil, err
 	}
 	if avg.Valid {
 		stats.AverageRating = avg.Float64
 	}
 
-	if err := s.queryCounts(ctx, "SELECT media_type, COUNT(*) FROM media_items GROUP BY media_type ORDER BY COUNT(*) DESC, media_type", &stats.ByType); err != nil {
+	if err := s.queryCountsArgs(ctx,
+		"SELECT i.media_type, COUNT(*) FROM media_items i"+where+" GROUP BY i.media_type ORDER BY COUNT(*) DESC, i.media_type",
+		args, &stats.ByType); err != nil {
 		return nil, err
 	}
-	if err := s.queryCounts(ctx, "SELECT status, COUNT(*) FROM media_items GROUP BY status ORDER BY COUNT(*) DESC, status", &stats.ByStatus); err != nil {
+	if err := s.queryCountsArgs(ctx,
+		"SELECT i.status, COUNT(*) FROM media_items i"+where+" GROUP BY i.status ORDER BY COUNT(*) DESC, i.status",
+		args, &stats.ByStatus); err != nil {
 		return nil, err
 	}
-	if err := s.queryCounts(ctx, `SELECT t.name, COUNT(mt.media_item_id) FROM tags t
+	if err := s.queryCountsArgs(ctx, `SELECT t.name, COUNT(mt.media_item_id) FROM tags t
 		JOIN media_tags mt ON mt.tag_id = t.id
-		GROUP BY t.name ORDER BY COUNT(mt.media_item_id) DESC, t.name LIMIT 10`, &stats.ByTag); err != nil {
+		JOIN media_items i ON i.id = mt.media_item_id`+where+`
+		GROUP BY t.name ORDER BY COUNT(mt.media_item_id) DESC, t.name LIMIT 10`,
+		args, &stats.ByTag); err != nil {
 		return nil, err
 	}
 
 	now := time.Now().UTC()
+	recentWhere := "i.created_at >= ?"
+	recentArgs := args
+	if where != "" {
+		recentWhere = strings.TrimPrefix(where, " WHERE ") + " AND " + recentWhere
+	}
+	recentArgs = append(append([]any{}, recentArgs...), timeString(now.AddDate(0, 0, -7)))
 	if err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM media_items WHERE created_at >= ?", timeString(now.AddDate(0, 0, -7)),
+		s.dialect.Query("SELECT COUNT(*) FROM media_items i WHERE "+recentWhere), recentArgs...,
 	).Scan(&stats.AddedLast7Days); err != nil {
 		return nil, err
 	}
+	recentArgs = append(append([]any{}, args...), timeString(now.AddDate(0, 0, -30)))
 	if err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM media_items WHERE created_at >= ?", timeString(now.AddDate(0, 0, -30)),
+		s.dialect.Query("SELECT COUNT(*) FROM media_items i WHERE "+recentWhere), recentArgs...,
 	).Scan(&stats.AddedLast30Day); err != nil {
 		return nil, err
 	}
@@ -895,7 +954,11 @@ func (s *SQLStore) Stats(ctx context.Context) (*model.Stats, error) {
 }
 
 func (s *SQLStore) queryCounts(ctx context.Context, query string, out *[]model.CountByValue) error {
-	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query))
+	return s.queryCountsArgs(ctx, query, nil, out)
+}
+
+func (s *SQLStore) queryCountsArgs(ctx context.Context, query string, args []any, out *[]model.CountByValue) error {
+	rows, err := s.db.QueryContext(ctx, s.dialect.Query(query), args...)
 	if err != nil {
 		return err
 	}

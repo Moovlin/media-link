@@ -74,7 +74,7 @@ All `/api/v1/*` routes require either `Authorization: Bearer <token>` or a valid
 | `PATCH` | `/api/v1/queue/{id}` | Move an entry to a zero-based position |
 | `DELETE` | `/api/v1/queue/{id}` | Remove an entry |
 | `POST` | `/api/v1/queue/{id}/restore` | Put a consumed entry back at the end |
-| `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`) |
+| `GET` | `/api/v1/stats` | Statistics (authenticated unless `MEDIALINK_STATS_PUBLIC=true`); accepts the same filters as `/api/v1/items` |
 | `GET` | `/api/v1/me` | Current principal (token, OIDC session or trusted proxy) |
 | `GET` | `/api/v1/changes` | Change token for cross-tab sync (see below) |
 | `GET` | `/healthz`, `/readyz`, `/version` | Liveness, DB readiness, build info |
@@ -157,6 +157,15 @@ curl -H "Authorization: Bearer ml_..." http://localhost:8080/api/v1/stats
   "added_last_30_days": 11
 }
 ```
+
+The endpoint accepts the same filters as `GET /api/v1/items` — `q`, `status`, `tag`, `type`, `min_rating` and `max_rating` — and every count is then computed over the items that match them, rather than over the whole library. The web UI uses this to show the media-type bar's counts for the filters that are currently selected.
+
+```bash
+curl -H "Authorization: Bearer ml_..." \
+  "http://localhost:8080/api/v1/stats?status=done&type=book"
+```
+
+A `by_type` bucket only lists the media types that are present in the filtered set, so a type excluded by the filters is absent from the array rather than listed with a count of zero. With no filters at all the response covers every item, which is what the statistics page shows.
 
 Errors use `application/problem+json` with `type`, `title`, `status` and `detail` fields.
 

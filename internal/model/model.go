@@ -120,6 +120,18 @@ type ItemFilter struct {
 	Limit     int
 }
 
+// StatsFilter narrows the set of items a statistics response is computed over.
+// An empty filter means "every item", which is what the unfiltered statistics
+// page asks for.
+type StatsFilter struct {
+	Query     string
+	Types     []string
+	Statuses  []string
+	Tags      []string
+	MinRating *int
+	MaxRating *int
+}
+
 // Metadata is the result of enriching a URL. Source identifies which
 // extraction strategy produced the title (jsonld, opengraph, twitter, meta,
 // html or a provider such as youtube).

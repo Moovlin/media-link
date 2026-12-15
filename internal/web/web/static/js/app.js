@@ -63,11 +63,27 @@
   // instead of firing one request per item at the same moment.
   var THUMB_FETCH_CONCURRENCY = 2;
   var editing = null;
+  // Media-type buckets from the FILTERED /api/v1/stats request. The server
+  // only lists types present in the filtered set, so renderTypeBar fills in a
+  // zero count for every known type the response leaves out.
   var statsByType = [];
-  // Status buckets ({value,count}) from the same /api/v1/stats response as
-  // statsByType. null means the response has not landed yet, which is a
-  // different answer from a response that reports no items at all.
+  // True once a filtered stats response has landed, so the bar is not drawn
+  // with zero counts while the first request is still in flight.
+  var typeBarLoaded = false;
+  // Status buckets ({value,count}) from the UNFILTERED /api/v1/stats response.
+  // The empty-state copy uses it to tell whether the whole library has items
+  // outside the planned view, so it must never be fed filtered counts. null
+  // means the response has not landed yet, which is a different answer from a
+  // response that reports no items at all.
   var statusCounts = null;
+  // Coalesces rapid filter changes into one filtered /stats request.
+  var typeBarTimer = null;
+  // Sequence number of the newest filtered /stats request. Responses that
+  // arrive out of order are dropped rather than letting an older filter win.
+  var typeBarSeq = 0;
+  // Dedicated debounce for the bar's counts, separate from the list's 250ms
+  // search debounce, so flipping filters quickly sends one stats request.
+  var TYPE_BAR_DEBOUNCE_MS = 150;
   var deletingId = null;
   var tagsList = [];
   // The feed list last rendered by renderFeeds. The edit modal reads a feed's
@@ -441,20 +457,19 @@
     }
     sel.value = value;
   }
-  // loadMediaTypes enriches mediaTypes with any media type present in the
-  // database (from /api/v1/stats by_type) that is not in the canonical base
-  // list, then refreshes both selects. The same response also carries the
-  // by_status buckets, so it caches those too and hands them to the list's
-  // empty-state copy — one /stats request serves both the type bar and the
-  // empty state. It never errors the page: on failure it simply keeps the
-  // base list.
+  // loadMediaTypes keeps two fetch paths separate because they need different
+  // data:
+  //   - an UNFILTERED /stats request enriches mediaTypes with any type present
+  //     in the whole library (so the selects keep offering types whose filtered
+  //     count is 0) and caches the whole-library by_status buckets for the
+  //     empty-state copy;
+  //   - a FILTERED /stats request drives the type bar's counts, so the bar
+  //     reflects the active search/status/type/tag/rating filters.
+  // It never errors the page: on failure it keeps the base list / previous bar.
   function loadMediaTypes() {
     if (typeof API.stats !== "function") return;
     API.stats().then(function (res) {
       if (!res.ok || !res.data || !Array.isArray(res.data.by_type)) return;
-      statsByType = res.data.by_type.filter(function (b) {
-        return b && typeof b.value === "string" && b.value && typeof b.count === "number";
-      });
       res.data.by_type.forEach(function (b) {
         var v = b && b.value;
         if (typeof v === "string" && v && mediaTypes.indexOf(v) === -1) {
@@ -462,9 +477,92 @@
         }
       });
       refreshMediaTypeSelects();
-      renderTypeBar();
       applyStatusCounts(res.data.by_status);
+      // mediaTypes may have grown; redraw the legend so any newly discovered
+      // type appears immediately with its current filtered count.
+      if (typeBarLoaded) renderTypeBar();
     }).catch(function () { /* keep the base list */ });
+    refreshTypeBarStats();
+  }
+
+  // currentStatsFilters narrows state down to the parameters /stats accepts.
+  // Keys match the API client's filter mapping (types -> type, statuses ->
+  // status); sort/order/cursor/limit are list-only and must not leak onto the
+  // bar's request.
+  function currentStatsFilters() {
+    return {
+      q: state.q,
+      statuses: state.statuses,
+      types: state.types,
+      tag: state.tag,
+      min_rating: state.min_rating,
+      max_rating: state.max_rating
+    };
+  }
+
+  // refreshTypeBarStats fetches the bar's counts for the active filters. The
+  // previous bar stays untouched while the request is in flight and if it
+  // fails, so it never clears or blank-flashes.
+  function refreshTypeBarStats() {
+    if (typeof API.stats !== "function") return;
+    // An immediate refresh supersedes any timer still waiting to fire (for
+    // example a mutation refresh after applyFilters already scheduled one).
+    if (typeBarTimer) {
+      clearTimeout(typeBarTimer);
+      typeBarTimer = null;
+    }
+    typeBarSeq += 1;
+    var seq = typeBarSeq;
+    API.stats(currentStatsFilters()).then(function (res) {
+      if (seq !== typeBarSeq) return; // a newer request superseded this one
+      if (!res.ok || !res.data || !Array.isArray(res.data.by_type)) return;
+      statsByType = res.data.by_type.filter(function (b) {
+        return b && typeof b.value === "string" && b.value && typeof b.count === "number";
+      });
+      typeBarLoaded = true;
+      renderTypeBar();
+    }).catch(function () { /* keep the previous bar */ });
+  }
+
+  // scheduleTypeBarStats debounces filter-driven refreshes so each keystroke
+  // or select flip does not fire its own /stats request.
+  function scheduleTypeBarStats() {
+    if (typeBarTimer) {
+      clearTimeout(typeBarTimer);
+      typeBarTimer = null;
+    }
+    typeBarTimer = setTimeout(function () {
+      typeBarTimer = null;
+      refreshTypeBarStats();
+    }, TYPE_BAR_DEBOUNCE_MS);
+  }
+
+  // typeBarBuckets builds one bucket per KNOWN media type (mediaTypes holds
+  // the canonical list plus any type discovered from the unfiltered stats),
+  // taking the count from the filtered response or 0 when the response omits
+  // the type because nothing under the active filters matches it. Any extra
+  // type the filtered response mentions is appended defensively.
+  function typeBarBuckets() {
+    var counts = {};
+    statsByType.forEach(function (b) {
+      var v = b && b.value;
+      if (typeof v !== "string" || !v) return;
+      counts[v] = (counts[v] || 0) + (b.count || 0);
+    });
+    var seen = {};
+    var out = [];
+    mediaTypes.forEach(function (t) {
+      if (!t || seen[t]) return;
+      seen[t] = true;
+      out.push({ value: t, count: counts[t] || 0 });
+    });
+    statsByType.forEach(function (b) {
+      var v = b && b.value;
+      if (typeof v !== "string" || !v || seen[v]) return;
+      seen[v] = true;
+      out.push({ value: v, count: counts[v] || 0 });
+    });
+    return out;
   }
 
   function renderTypeBar() {
@@ -472,29 +570,39 @@
     var legend = document.getElementById("type-bar-legend");
     if (!bar) return;
 
-    var total = statsByType.reduce(function (n, b) { return n + (b.count || 0); }, 0);
-    if (total <= 0) {
-      bar.innerHTML = "";
-      if (legend) legend.innerHTML = "";
-      return;
-    }
+    var buckets = typeBarBuckets();
+    var total = buckets.reduce(function (n, b) { return n + (b.count || 0); }, 0);
+
+    // The last bucket in the array may have a zero count and be skipped, so
+    // find the last bucket that will actually produce a segment. Its width
+    // takes the remainder, making the rendered segments fill exactly 100%
+    // even when trailing buckets are empty.
+    var lastRendered = -1;
+    buckets.forEach(function (b, i) {
+      if ((b.count || 0) > 0) lastRendered = i;
+    });
 
     var html = "";
     var legendHtml = "";
     var used = 0;
-    statsByType.forEach(function (b, i) {
+    buckets.forEach(function (b, i) {
       var count = b.count || 0;
-      if (count <= 0) return;
-      var isLast = i === statsByType.length - 1;
-      var pct = (count / total) * 100;
-      var width = isLast ? (100 - used) : pct;
-      used += pct;
       var color = colorForMediaType(b.value);
-      html += '<button type="button" class="type-bar-seg" ' +
-        'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '" ' +
-        'style="width:' + width.toFixed(2) + '%;background:' + color + '" ' +
-        'title="' + esc(b.value) + ': ' + count + ' (' + pct.toFixed(1) + '%)" ' +
-        'aria-label="' + esc(b.value) + ', ' + count + ' items"></button>';
+      if (count > 0) {
+        var isLast = i === lastRendered;
+        var pct = (count / total) * 100;
+        var width = isLast ? (100 - used) : pct;
+        used += pct;
+        html += '<button type="button" class="type-bar-seg" ' +
+          'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '" ' +
+          'style="width:' + width.toFixed(2) + '%;background:' + color + '" ' +
+          'title="' + esc(b.value) + ': ' + count + ' (' + pct.toFixed(1) + '%)" ' +
+          'aria-label="' + esc(b.value) + ', ' + count + ' items"></button>';
+      }
+      // The legend always lists every known type, including 0-count ones (and
+      // when the filtered total is 0), so the bar stays a cross-type navigator:
+      // the user can click a filtered-out type or click again to clear the
+      // active type filter instead of being left with no controls.
       legendHtml += '<button type="button" class="type-bar-legend-item" ' +
         'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '">' +
         '<span class="type-bar-swatch" style="background:' + color + '"></span>' +
@@ -1200,6 +1308,7 @@
     renderTagFilterChip();
     updateFilterBadge();
     refresh({ list: true });
+    scheduleTypeBarStats();
   }
 
   // toggleTagFilter applies a tag filter, or takes it back when the same
@@ -1254,6 +1363,7 @@
     refresh({ list: true });
     updateFilterBadge();
     syncTypeBarActive();
+    scheduleTypeBarStats();
   }
 
   function syncFilterInputs() {
@@ -1435,9 +1545,10 @@
   // view. Only the last one is ambiguous, because an empty planned list does
   // not mean the user has no items at all: everything may simply be done,
   // in progress or archived. The stats endpoint knows, through its by_status
-  // buckets, which loadMediaTypes caches from the one /stats request the page
-  // already makes for the type bar. Until that answer lands the copy stays
-  // neutral: it never tells a user with items to create their first one.
+  // buckets, which loadMediaTypes caches from its UNFILTERED /stats request
+  // (deliberately not the filtered request the type bar uses, so the copy
+  // always describes the whole library). Until that answer lands the copy
+  // stays neutral: it never tells a user with items to create their first one.
   function emptyListMessage() {
     if (state.q) return "No items match that search.";
     var statuses = state.statuses || [];
@@ -1585,7 +1696,8 @@
   //           acts when that page is actually showing (renderItemIfOpen)
   //   tags  — the tag cache, the tags table, the editor's tag picker and the
   //           tag chips on the list cards
-  //   types — media type selects + the type bar (loadMediaTypes)
+  //   types — media type enrichment + unfiltered status counts (loadMediaTypes)
+  //           and the filtered type bar counts (refreshTypeBarStats)
   //   stats — the stats page (renderStats)
   // external is not a scope but a flag: only a change from another tab carries
   // it, so only that path diffs the list instead of replacing it wholesale.

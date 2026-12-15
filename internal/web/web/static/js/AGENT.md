@@ -18,11 +18,33 @@ Vanilla JavaScript for the UI (no build step).
   `medialink:unauthorized` (detail `{ status: 401, path }`) and lets `app.js`
   decide what happens next. It dispatches before the promise resolves, so a
   caller never renders a response the redirect has already invalidated.
+  `stats` takes the same filter object as `listItems` (`q`, `statuses`,
+  `types`, `tag`, `min_rating`, `max_rating`, mapped to the same wire names)
+  and omits empty values, so an unfiltered call sends no query string at all
+  and the statistics page keeps its whole-library overview.
 - `app.js` — UI state and rendering: client-side routing with `history.pushState`,
   filter form, item cards/detail, create/edit/delete and tag modals, metadata
   fetch action, stats rendering, sign-in, toasts and XSS-escaping `esc()` helper.
   Uses `window.MediaLink` (injected by `web.go`) for base path, sign-in
   visibility and the metadata flag.
+  The **media type bar** shows how the items matching the *currently selected
+  filters* break down by type, not the whole library: the bar's counts come
+  from a filtered `/api/v1/stats` request carrying the same filters as the
+  list. So a status, type, tag, rating or search filter narrows the counts,
+  and with a type filter active the other types are genuinely zero.
+  The bar still lists every known type, so it stays a cross-type navigator —
+  a type with no matches can still be clicked, and clicking the active type
+  clears the filter.
+  That needs two `/stats` requests, because the two answers are different:
+  an **unfiltered** one enriches the media-type list (a filtered response
+  would drop the types that currently have no matches, and they could then
+  never be filtered by) and supplies the status counts the empty-state copy
+  uses (which describes the whole library, not the filtered list); a
+  **filtered** one supplies the bar's counts. The filtered request is
+  debounced, so typing in the search field does not fire one per keystroke,
+  and a stale response is dropped rather than overwriting newer counts.
+  The bar keeps its previous numbers while a request is in flight and after a
+  failed one, so it never blanks.
   The item list is paginated with the API's cursor (`next_cursor`/`has_more`).
   A sentinel element below the list is watched with `IntersectionObserver`; when
   it scrolls into view the next page is fetched and appended, so pagination is

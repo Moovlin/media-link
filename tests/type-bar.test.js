@@ -21,37 +21,136 @@ const STATS = { ok: true, data: { by_type: [{ value: "book", count: 3 }, { value
 const EMPTY = { ok: true, data: { by_type: [] } };
 
 function boot(stats, withUnknown) {
-  const s = withUnknown ? { ok: true, data: { by_type: [{ value: "book", count: 3 }, { value: "zzz_unknown", count: 1 }] } } : stats;
+  // stats may be a fixed response object (the original form) or a function
+  // taking the filter object the client passes to MediaLinkAPI.stats.
+  let statsImpl;
+  if (typeof stats === "function") {
+    statsImpl = stats;
+  } else {
+    const s = withUnknown ? { ok: true, data: { by_type: [{ value: "book", count: 3 }, { value: "zzz_unknown", count: 1 }] } } : stats;
+    statsImpl = function () { return Promise.resolve(s); };
+  }
+  const ratingOptions = '<option value="">Any</option>' +
+    [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '">' + n + '</option>'; }).join("");
   const html = `<!DOCTYPE html><html><head><title>t</title></head><body>
     <div id="items"></div>
     <section id="type-bar-section" class="type-bar-section" aria-label="Media type distribution">
       <div id="type-bar" class="type-bar" role="img" aria-label="Distribution of items by media type"></div>
       <div id="type-bar-legend" class="type-bar-legend"></div>
     </section>
-    <input id="f-q" type="search">
-    <select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
-    <select id="f-type"><option value="">All media types</option></select>
-    <select id="f-min-rating"></select>
-    <select id="f-max-rating"></select>
-    <select id="f-sort"><option value="created_at:desc">x</option></select>
+    <form id="filter-form">
+      <input id="f-q" type="search">
+      <select id="f-status"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="done">Done</option><option value="archived">Archived</option><option value="all">All statuses</option></select>
+      <select id="f-type"><option value="">All media types</option><option value="book">book</option><option value="movie">movie</option><option value="article">article</option></select>
+      <select id="f-min-rating">${ratingOptions}</select>
+      <select id="f-max-rating">${ratingOptions}</select>
+      <select id="f-sort"><option value="created_at:desc">x</option></select>
+      <div id="f-tag-filter" hidden></div>
+    </form>
     <div id="toast-container"></div>
   </body></html>`;
   const dom = new JSDOM(html, { runScripts: "dangerously", url: "http://localhost/" });
-  dom.window.setTimeout = function () { return 0; };
-  let listCalls = 0;
+  // Timers are collected rather than run automatically, so the original
+  // regression tests never see debounced work happen behind their back. Tests
+  // that exercise the filter-driven bar call __runTimers (via settle(w)).
+  let timers = [];
+  let timerSeq = 0;
+  dom.window.setTimeout = function (fn) {
+    const id = ++timerSeq;
+    timers.push({ id: id, fn: fn });
+    return id;
+  };
+  dom.window.clearTimeout = function (id) {
+    timers = timers.filter(function (t) { return t.id !== id; });
+  };
+  dom.window.__runTimers = function () {
+    const due = timers;
+    timers = [];
+    due.forEach(function (t) { t.fn(); });
+  };
+  dom.window.__statsHandler = statsImpl;
   dom.window.eval(
     "window.MediaLinkAPI = {" +
-    "listItems: function () { window.__listCalls = (window.__listCalls||0)+1; return Promise.resolve({ ok: true, data: { items: [], cursor: '' } }); }," +
-    "stats: function () { return Promise.resolve(" + JSON.stringify(s) + "); }" +
+    "listItems: function (params) { window.__listCalls = (window.__listCalls||0)+1; window.__lastListParams = params; return Promise.resolve({ ok: true, data: { items: [], cursor: '', has_more: false } }); }," +
+    "stats: function (filters) { window.__statsCalls.push(filters || {}); return window.__statsHandler(filters); }" +
     "};" +
     "window.MediaLinkToken = function () { return ''; };" +
     "window.MediaLink = {};" +
     "window.__listCalls = 0;" +
+    "window.__statsCalls = [];" +
     "window.toast = function() {};"
   );
   dom.window.eval(APP_JS);
   dom.window.document.dispatchEvent(new dom.window.Event("DOMContentLoaded"));
   return dom.window;
+}
+
+async function settle(w) {
+  for (let i = 0; i < 4; i++) {
+    await flush();
+    if (w && typeof w.__runTimers === "function") w.__runTimers();
+  }
+  await flush();
+  await flush();
+}
+
+// filterValues reads a filter value sent to stats regardless of whether the
+// client used the singular wire name or the plural internal name, and joins
+// arrays so assertions can look for a value inside it.
+function filterValues(call, keys) {
+  for (const key of keys) {
+    if (!call || call[key] === undefined || call[key] === null) continue;
+    const value = call[key];
+    if (Array.isArray(value)) {
+      if (value.length) return value.join(",");
+    } else if (String(value) !== "") {
+      return String(value);
+    }
+  }
+  return "";
+}
+
+function lastStatsCall(w) {
+  const calls = w.__statsCalls || [];
+  return calls.length ? calls[calls.length - 1] : null;
+}
+
+function setFilter(w, id, value) {
+  const el = w.document.getElementById(id);
+  el.value = value;
+  el.dispatchEvent(new w.Event("change", { bubbles: true }));
+}
+
+function setSearch(w, value) {
+  const el = w.document.getElementById("f-q");
+  el.value = value;
+  // app.js listens for "search" (the native clear event) and fires
+  // applyFilters directly; the debounced "input" path relies on setTimeout,
+  // which the jsdom harness stubs out.
+  el.dispatchEvent(new w.Event("search", { bubbles: true }));
+}
+
+function clickTagChip(w, name) {
+  const chip = w.document.createElement("span");
+  chip.className = "chip";
+  chip.setAttribute("data-tag", name);
+  chip.textContent = name;
+  w.document.getElementById("items").appendChild(chip);
+  click(chip);
+}
+
+function legendCount(w, type) {
+  const item = w.document.querySelector('#type-bar-legend .type-bar-legend-item[data-type="' + type + '"]');
+  if (!item) return null;
+  const count = item.querySelector(".count");
+  return count ? count.textContent.trim() : item.textContent.trim();
+}
+
+function segmentWidths(w) {
+  return Array.from(w.document.querySelectorAll("#type-bar .type-bar-seg")).map(function (seg) {
+    const m = /width:\s*([0-9.]+)%/.exec(seg.getAttribute("style") || "");
+    return m ? parseFloat(m[1]) : 0;
+  });
 }
 
 const tests = [];
@@ -152,6 +251,175 @@ test("clicking the active legend entry clears the filter", async function () {
   await flush(); await flush();
   assert.strictEqual(w.document.getElementById("f-type").value, "");
   assert.strictEqual(item.getAttribute("aria-pressed"), "false");
+});
+
+test("bar counts follow the status filter", async function () {
+  const w = boot(function (filters) {
+    const status = filterValues(filters, ["statuses", "status"]);
+    if (status.indexOf("done") !== -1) {
+      return Promise.resolve({ ok: true, data: { by_type: [{ value: "book", count: 1 }], by_status: [{ value: "done", count: 1 }] } });
+    }
+    return Promise.resolve(STATS);
+  });
+  await settle(w);
+  assert.strictEqual(legendCount(w, "book"), "3");
+
+  setFilter(w, "f-status", "done");
+  await settle(w);
+
+  const call = lastStatsCall(w);
+  assert.ok(call, "stats was called");
+  assert.ok(filterValues(call, ["statuses", "status"]).indexOf("done") !== -1, "stats call carried the status filter: " + JSON.stringify(call));
+
+  // The rendered counts come from the filtered response, not the initial one.
+  assert.strictEqual(legendCount(w, "book"), "1");
+  const counts = Array.from(w.document.querySelectorAll("#type-bar-legend .type-bar-legend-item .count"))
+    .map(function (el) { return el.textContent.trim(); });
+  assert.ok(counts.indexOf("3") === -1, "unfiltered count 3 must not remain on the bar: " + counts.join(","));
+});
+
+test("every filter is sent to stats", async function () {
+  const cases = [
+    {
+      name: "status",
+      apply: function (w) { setFilter(w, "f-status", "done"); },
+      check: function (call) {
+        assert.ok(filterValues(call, ["statuses", "status"]).indexOf("done") !== -1, "status filter in " + JSON.stringify(call));
+      },
+    },
+    {
+      name: "media type",
+      apply: function (w) { setFilter(w, "f-type", "book"); },
+      check: function (call) {
+        assert.ok(filterValues(call, ["types", "type"]).indexOf("book") !== -1, "type filter in " + JSON.stringify(call));
+      },
+    },
+    {
+      name: "tag",
+      apply: function (w) { clickTagChip(w, "work"); },
+      check: function (call) {
+        assert.ok(filterValues(call, ["tags", "tag"]).indexOf("work") !== -1, "tag filter in " + JSON.stringify(call));
+      },
+    },
+    {
+      name: "rating range",
+      apply: function (w) {
+        const min = w.document.getElementById("f-min-rating");
+        const max = w.document.getElementById("f-max-rating");
+        min.value = "4";
+        max.value = "5";
+        min.dispatchEvent(new w.Event("change", { bubbles: true }));
+      },
+      check: function (call) {
+        assert.strictEqual(String(call.min_rating), "4", "min_rating in " + JSON.stringify(call));
+        assert.strictEqual(String(call.max_rating), "5", "max_rating in " + JSON.stringify(call));
+      },
+    },
+    {
+      name: "search query",
+      apply: function (w) { setSearch(w, "dune"); },
+      check: function (call) {
+        assert.ok(filterValues(call, ["q", "query"]).indexOf("dune") !== -1, "q filter in " + JSON.stringify(call));
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    const w = boot(STATS);
+    await settle(w);
+    const before = w.__statsCalls.length;
+
+    tc.apply(w);
+    await settle(w);
+
+    assert.ok(w.__statsCalls.length > before, tc.name + ": stats was re-requested after the filter changed");
+    tc.check(lastStatsCall(w));
+  }
+});
+
+test("type filter keeps the other types rendered with count 0", async function () {
+  const w = boot(function (filters) {
+    const types = filterValues(filters, ["types", "type"]);
+    if (types.indexOf("book") !== -1) {
+      return Promise.resolve({ ok: true, data: { by_type: [{ value: "book", count: 2 }, { value: "movie", count: 0 }] } });
+    }
+    return Promise.resolve(STATS);
+  });
+  await settle(w);
+
+  setFilter(w, "f-type", "book");
+  await settle(w);
+
+  assert.ok(filterValues(lastStatsCall(w), ["types", "type"]).indexOf("book") !== -1);
+  assert.strictEqual(legendCount(w, "book"), "2");
+  assert.strictEqual(legendCount(w, "movie"), "0", "other type is present in the legend with count 0");
+
+  // The zero-count type stays in the bar section so the user can click it.
+  const movie = w.document.querySelector('#type-bar-section [data-type="movie"]');
+  assert.ok(movie, "movie remains rendered in the bar/legend");
+});
+
+test("segment widths sum to 100% when the last bucket has count 0", async function () {
+  const w = boot({
+    ok: true,
+    data: {
+      by_type: [
+        { value: "book", count: 3 },
+        { value: "movie", count: 1 },
+        { value: "article", count: 0 },
+      ],
+    },
+  });
+  await settle(w);
+
+  const widths = segmentWidths(w);
+  assert.ok(widths.length >= 2, "segments rendered: " + widths.join(","));
+  const sum = widths.reduce(function (a, b) { return a + b; }, 0);
+  assert.ok(Math.abs(sum - 100) <= 0.5, "segment widths sum to " + sum + "%, want 100%: " + widths.join(","));
+});
+
+test("a failed stats request does not blank the bar", async function () {
+  let fail = false;
+  const w = boot(function () {
+    if (fail) return Promise.reject(new Error("stats unavailable"));
+    return Promise.resolve(STATS);
+  });
+  await settle(w);
+  assert.strictEqual(w.document.querySelectorAll("#type-bar .type-bar-seg").length, 2);
+
+  fail = true;
+  setFilter(w, "f-status", "done");
+  await settle(w);
+
+  assert.strictEqual(w.document.querySelectorAll("#type-bar .type-bar-seg").length, 2, "previous bar survives a failed stats request");
+  assert.strictEqual(legendCount(w, "book"), "3");
+  assert.strictEqual(legendCount(w, "movie"), "1");
+});
+
+test("bar keeps previous numbers while a stats request is in flight", async function () {
+  let hold = false;
+  const resolvers = [];
+  const w = boot(function () {
+    if (!hold) return Promise.resolve(STATS);
+    return new Promise(function (resolve) { resolvers.push(resolve); });
+  });
+  await settle(w);
+  assert.strictEqual(legendCount(w, "book"), "3");
+
+  hold = true;
+  setFilter(w, "f-status", "done");
+  await settle(w);
+
+  assert.ok(resolvers.length > 0, "stats request is in flight");
+  assert.strictEqual(w.document.querySelectorAll("#type-bar .type-bar-seg").length, 2, "bar is not blanked while loading");
+  assert.strictEqual(legendCount(w, "book"), "3", "previous count stays while loading");
+  assert.strictEqual(legendCount(w, "movie"), "1", "previous count stays while loading");
+
+  resolvers.forEach(function (resolve) {
+    resolve({ ok: true, data: { by_type: [{ value: "book", count: 1 }] } });
+  });
+  await settle(w);
+  assert.strictEqual(legendCount(w, "book"), "1", "bar updates once the response arrives");
 });
 
 (async function () {

@@ -419,6 +419,108 @@ func TestTagsAndStats(t *testing.T) {
 	}
 }
 
+// statsBucketCount returns the count for value in a stats bucket list, or 0
+// when the bucket is absent from the response.
+func statsBucketCount(buckets []model.CountByValue, value string) int {
+	for _, bucket := range buckets {
+		if bucket.Value == value {
+			return bucket.Count
+		}
+	}
+	return 0
+}
+
+// TestFilteredStatsNarrowsCounts verifies GET /api/v1/stats accepts the same
+// filters as GET /api/v1/items and computes every bucket over just the matching
+// items. With no filter params the response must still describe the whole
+// library, which the separate Stats page relies on.
+func TestFilteredStatsNarrowsCounts(t *testing.T) {
+	env := newTestEnv(t)
+	for _, body := range []string{
+		`{"title":"Alpha Book", "url":"https://example.com/a", "media_type":"book", "status":"done", "rating":5, "tags":["one","shared"]}`,
+		`{"title":"Beta Movie", "url":"https://example.com/b", "media_type":"movie", "status":"done", "rating":3, "tags":["shared"]}`,
+		`{"title":"Gamma Book", "url":"https://example.com/c", "media_type":"book", "status":"planned", "rating":1, "tags":["two"]}`,
+	} {
+		if code := env.do(t, http.MethodPost, "/api/v1/items", body, true).Code; code != http.StatusCreated {
+			t.Fatalf("create failed: %d", code)
+		}
+	}
+
+	all := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats", "", true))
+	if all.TotalItems != 3 {
+		t.Fatalf("unfiltered total_items = %d, want 3", all.TotalItems)
+	}
+	if statsBucketCount(all.ByType, "book") != 2 || statsBucketCount(all.ByType, "movie") != 1 {
+		t.Fatalf("unfiltered by_type = %+v, want book:2 movie:1", all.ByType)
+	}
+
+	// status=done: only Alpha (book) and Beta (movie) match.
+	done := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats?status=done", "", true))
+	if done.TotalItems != 2 {
+		t.Errorf("status=done total_items = %d, want 2", done.TotalItems)
+	}
+	if statsBucketCount(done.ByType, "book") != 1 || statsBucketCount(done.ByType, "movie") != 1 {
+		t.Errorf("status=done by_type = %+v, want book:1 movie:1", done.ByType)
+	}
+	if statsBucketCount(done.ByStatus, "done") != 2 {
+		t.Errorf("status=done by_status = %+v, want done:2", done.ByStatus)
+	}
+	if statsBucketCount(done.ByStatus, "planned") != 0 {
+		t.Errorf("status=done by_status includes planned: %+v", done.ByStatus)
+	}
+
+	// type=book: only the two books; no other type may have a non-zero count.
+	books := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats?type=book", "", true))
+	if books.TotalItems != 2 {
+		t.Errorf("type=book total_items = %d, want 2", books.TotalItems)
+	}
+	if statsBucketCount(books.ByType, "book") != 2 {
+		t.Errorf("type=book by_type = %+v, want book:2", books.ByType)
+	}
+	for _, bucket := range books.ByType {
+		if bucket.Value != "book" && bucket.Count != 0 {
+			t.Errorf("type=book gave non-zero count for %q: %d", bucket.Value, bucket.Count)
+		}
+	}
+
+	// q=gamma: matches the same item GET /api/v1/items?q=gamma returns.
+	searched := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats?q=gamma", "", true))
+	list := decode[model.Page[model.Item]](t, env.do(t, http.MethodGet, "/api/v1/items?q=gamma", "", true))
+	if len(list.Items) != 1 || list.Items[0].Title != "Gamma Book" {
+		t.Fatalf("items?q=gamma = %+v, want Gamma Book", list.Items)
+	}
+	if searched.TotalItems != len(list.Items) {
+		t.Errorf("stats?q=gamma total_items = %d, want %d", searched.TotalItems, len(list.Items))
+	}
+	if statsBucketCount(searched.ByType, "book") != 1 || statsBucketCount(searched.ByType, "movie") != 0 {
+		t.Errorf("stats?q=gamma by_type = %+v, want book:1", searched.ByType)
+	}
+
+	// tag=one: only Alpha carries it.
+	tagged := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats?tag=one", "", true))
+	if tagged.TotalItems != 1 {
+		t.Errorf("tag=one total_items = %d, want 1", tagged.TotalItems)
+	}
+	if statsBucketCount(tagged.ByType, "book") != 1 || statsBucketCount(tagged.ByType, "movie") != 0 {
+		t.Errorf("tag=one by_type = %+v, want book:1", tagged.ByType)
+	}
+	if statsBucketCount(tagged.ByStatus, "done") != 1 || statsBucketCount(tagged.ByStatus, "planned") != 0 {
+		t.Errorf("tag=one by_status = %+v, want done:1", tagged.ByStatus)
+	}
+
+	// rating range 4..5: only Alpha (rated 5).
+	rated := decode[model.Stats](t, env.do(t, http.MethodGet, "/api/v1/stats?min_rating=4&max_rating=5", "", true))
+	if rated.TotalItems != 1 {
+		t.Errorf("rating range total_items = %d, want 1", rated.TotalItems)
+	}
+	if rated.RatedItems != 1 || rated.AverageRating < 4.9 || rated.AverageRating > 5.1 {
+		t.Errorf("rating range rated_items=%d avg=%f, want 1 / 5", rated.RatedItems, rated.AverageRating)
+	}
+	if statsBucketCount(rated.ByType, "book") != 1 || statsBucketCount(rated.ByType, "movie") != 0 {
+		t.Errorf("rating range by_type = %+v, want book:1", rated.ByType)
+	}
+}
+
 func TestHealthEndpointsArePublic(t *testing.T) {
 	env := newTestEnv(t)
 	for _, path := range []string{"/healthz", "/readyz", "/version"} {

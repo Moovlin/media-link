@@ -53,6 +53,10 @@ type Store interface {
 
 	Stats(ctx context.Context) (*model.Stats, error)
 
+	// StatsFiltered computes aggregate counts over the items that match the
+	// filter. An empty filter gives the same numbers as Stats.
+	StatsFiltered(ctx context.Context, filter model.StatsFilter) (*model.Stats, error)
+
 	// SuggestTags proposes tags for an item, derived from the tags of similar
 	// items. The similarity signals are the item's channel/site name
 	// (metadata["site_name"], the strongest), its URL host, its media type, the

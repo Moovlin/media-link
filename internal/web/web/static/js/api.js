@@ -202,8 +202,30 @@
     fetchMetadata: function (body) {
       return request("/metadata/fetch", { method: "POST", body: body });
     },
-    stats: function () {
-      return request("/stats");
+    // stats takes the same filter object listItems does (q, statuses, types,
+    // tag, min_rating, max_rating) and maps the plural keys to the same wire
+    // names. An unfiltered call sends no query string at all, so the Stats
+    // page still asks for the whole-library stats.
+    stats: function (filters) {
+      filters = filters || {};
+      var q = new URLSearchParams();
+      Object.keys(filters).forEach(function (k) {
+        var v = filters[k];
+        if (v === undefined || v === null || v === "") {
+          return;
+        }
+        var param = k;
+        if (k === "types") param = "type";
+        else if (k === "statuses") param = "status";
+        else if (k === "tags") param = "tag";
+        if (Array.isArray(v)) {
+          if (v.length) q.set(param, v.join(","));
+        } else {
+          q.set(param, v);
+        }
+      });
+      var qs = q.toString();
+      return request("/stats" + (qs ? "?" + qs : ""));
     },
     // The cross-tab sync ping: {"token": "..."} changes whenever any item or
     // tag is written anywhere.

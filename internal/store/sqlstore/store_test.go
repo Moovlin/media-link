@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1109,6 +1110,48 @@ func TestNewestItemByTagNormalizesTagName(t *testing.T) {
 		t.Fatalf("NewestItemByTag upper query: %v", err)
 	} else if got != want {
 		t.Fatalf("newest for upper query = %q, want %q", got, want)
+	}
+}
+
+// TestStatsFilteredEmptyEqualsStats pins the contract that an empty StatsFilter
+// describes the whole library: the unfiltered Stats call delegates to it, and
+// the separate Stats page must keep getting whole-library numbers.
+func TestStatsFilteredEmptyEqualsStats(t *testing.T) {
+	ctx := context.Background()
+	st := newSyncStore(t)
+	intPtr := func(v int) *int { return &v }
+
+	for _, item := range []*model.Item{
+		{Title: "Alpha", URL: "https://example.com/a", MediaType: "book", Status: "done", Rating: intPtr(4), Tags: []string{"one"}},
+		{Title: "Beta", URL: "https://example.com/b", MediaType: "movie", Status: "planned", Rating: intPtr(2), Tags: []string{"one", "two"}},
+	} {
+		if err := st.CreateItem(ctx, item); err != nil {
+			t.Fatalf("create %q: %v", item.Title, err)
+		}
+	}
+
+	all, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	empty, err := st.StatsFiltered(ctx, model.StatsFilter{})
+	if err != nil {
+		t.Fatalf("StatsFiltered(empty): %v", err)
+	}
+	if !reflect.DeepEqual(all, empty) {
+		t.Fatalf("StatsFiltered(empty) = %+v, want Stats = %+v", empty, all)
+	}
+
+	// A non-empty filter really narrows the aggregates.
+	done, err := st.StatsFiltered(ctx, model.StatsFilter{Statuses: []string{"done"}})
+	if err != nil {
+		t.Fatalf("StatsFiltered(done): %v", err)
+	}
+	if done.TotalItems != 1 {
+		t.Fatalf("StatsFiltered(done).TotalItems = %d, want 1", done.TotalItems)
+	}
+	if len(done.ByType) != 1 || done.ByType[0].Value != "book" || done.ByType[0].Count != 1 {
+		t.Fatalf("StatsFiltered(done).ByType = %+v, want book:1", done.ByType)
 	}
 }
 
