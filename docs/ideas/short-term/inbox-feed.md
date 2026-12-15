@@ -264,6 +264,36 @@ The card shows a loading note until its recommendations come back. They are
 fetched per card and throttled (two at a time), so a page of cards fills in
 progressively rather than all at once.
 
+### Changed after the sixth build — the "Ignore" button
+
+The queue had no way out for an item the user simply does not care about.
+Tagging it meant inventing a tag for it; "Done" kept it in the library. The
+item still had to be triaged, one way or another.
+
+Every card now carries an **"Ignore"** button next to "Apply tags" and "Done".
+It deletes the item outright, behind the shared delete confirmation. Two
+decisions shaped it:
+
+- **It deletes, rather than archiving.** There is no archive/trash concept in
+  the schema — `status=archived` exists, but it is an ordinary status and the
+  inbox queries by tag, so it would not take the item out of the queue. Adding
+  a soft-delete would have meant a migration and a new filter in the list query
+  for a queue that is a triage list, not an archive.
+- **It confirms first.** The button is destructive and immediate, so it opens
+  the *shared* `#delete-modal` rather than inventing a second confirmation for
+  the inbox. One delete flow in the app, and the inbox page includes the
+  `deleteModal` template to get it.
+
+Two details made the shared flow work from the inbox:
+
+- `openDelete` resolved the title in `itemsById` only, which the inbox never
+  populates — the confirmation would have named a raw item id. It now also
+  looks in the inbox queue.
+- `confirmDelete` refreshed the main list, which the inbox does not render, so
+  the deleted card would have stayed on screen. The queue is now updated in
+  place (`dropInboxItem`), which also keeps the rest of the pass's cards and
+  the user's pending tag ticks intact.
+
 ### Known gap
 
 None outstanding. The earlier gap — no way to move an existing item into the
@@ -324,5 +354,10 @@ about the order the two inputs arrive in:
   inbox marker. On the recommendations: each card asks for its own, the chip is
   an offer rather than an application, and clicking it ticks the tag without
   writing the item.
+- `tests/inbox-ignore.test.js` — the "Ignore" button is on every inbox card;
+  it opens the delete confirmation, which names the item's title rather than
+  its id; confirming deletes the item and takes the card out of the queue; a
+  failed delete and a cancelled confirmation both leave the card alone; and
+  "Ignore" does not collide with "Apply tags" or "Done".
 - `tests/tag-picker.test.js` — the picker draws the item's tags checked, and
   saving the edit modal keeps them.

@@ -558,6 +558,24 @@ func TestInboxNavLink(t *testing.T) {
 	}
 }
 
+// TestInboxHasDeleteModal ensures the inbox page carries the shared delete
+// confirmation. An inbox card's "Ignore" button opens that modal, so without
+// it the button would have nothing to show.
+func TestInboxHasDeleteModal(t *testing.T) {
+	cfg := &config.Config{AuthStrategies: []string{"token"}}
+	h, err := web.New(cfg, "test")
+	if err != nil {
+		t.Fatalf("web.New: %v", err)
+	}
+
+	body := render(t, h, "/inbox", false)
+	for _, want := range []string{`id="delete-modal"`, `id="delete-target"`, `id="delete-confirm"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("inbox page is missing %q", want)
+		}
+	}
+}
+
 // TestQueuePage ensures the queue is reachable from the nav and that GET /queue
 // renders its player, waiting list and history containers. The page is filled
 // client-side, so the server renders the shells and their loading states; the

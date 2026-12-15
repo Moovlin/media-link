@@ -35,5 +35,9 @@
   <ul id="inbox-review-list" class="inbox-review-list"></ul>
 </section>
 
+<!-- The shared delete confirmation. An inbox card's Ignore button opens it,
+     so dropping an item asks once before the item is really gone. -->
+{{template "deleteModal" .}}
+
 {{template "shellFoot" .}}
 {{end}}

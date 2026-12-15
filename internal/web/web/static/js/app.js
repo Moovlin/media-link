@@ -915,16 +915,20 @@
     // next card; the Done button takes the card out of the inbox. The
     // recommended tags are ordinary checkboxes in the card's picker, so they
     // are ticked by clicking them, with no handler of their own.
+    // Ignore opens the shared delete confirmation: it drops an item the user
+    // does not care about, and the item is really deleted.
     document.getElementById("inbox-queue") && document
       .getElementById("inbox-queue").addEventListener("click", function (e) {
         var btn = e.target.closest
-          ? e.target.closest("[data-inbox-apply], [data-inbox-done]")
+          ? e.target.closest("[data-inbox-apply], [data-inbox-done], [data-inbox-ignore]")
           : null;
         if (!btn) return;
         var applyId = btn.getAttribute("data-inbox-apply");
         if (applyId) { applyInboxTags(applyId); return; }
         var doneId = btn.getAttribute("data-inbox-done");
         if (doneId) { doneInbox(doneId); return; }
+        var ignoreId = btn.getAttribute("data-inbox-ignore");
+        if (ignoreId) { openDelete(ignoreId); return; }
       });
     // The quick status control appears on both main-list and inbox cards, so
     // the same delegated handler is bound to both containers. Badge and
@@ -3079,7 +3083,10 @@
   }
 
   function openDelete(id) {
-    var item = itemsById[id] || {};
+    // The item may be on the main list, on the detail page, or in the inbox
+    // queue — each keeps its own copy, so the title is looked up in all of
+    // them. Without the inbox lookup the confirmation would name a raw id.
+    var item = itemsById[id] || inboxItemById(id) || {};
     var idEl = document.getElementById("delete-id");
     var targetEl = document.getElementById("delete-target");
     deletingId = id;
@@ -3099,16 +3106,49 @@
       deletingId = null;
       delete itemsById[id];
       toast("Item deleted.", "success");
+      // An item dropped from the inbox leaves the queue as well: the card
+      // must not stay on screen pointing at something that no longer exists.
+      // The queue is updated in place rather than reloaded, so the rest of the
+      // pass keeps its cards and the user's pending tag ticks. A reload is not
+      // needed either: the item is gone from the server, so it cannot come
+      // back with the next page.
+      dropInboxItem(id);
       if (stripBase(location.pathname) === "/item/" + id) {
         // Deleting the item you are viewing has to leave the detail page:
         // routing home re-renders the list, so only the type bar still needs a
         // refresh here.
         navigate("/");
         refresh({ types: true });
+      } else if (stripBase(location.pathname) === "/inbox") {
+        // The inbox has no item list and no media type bar, so neither of the
+        // list's refresh scopes has anything to redraw. The queue was already
+        // updated in place above, so there is nothing left to do.
       } else {
         refresh({ list: true, types: true });
       }
     }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // dropInboxItem removes an item from the inbox queue after it has been
+  // deleted, and reports whether it was there. The cached recommendations and
+  // the pending ticks for that item are dropped with it: they belong to an
+  // item that no longer exists.
+  //
+  // An ignored item is counted separately from the triaged ones. It was not
+  // triaged — it was thrown away — so the empty-state message must not call it
+  // that.
+  function dropInboxItem(id) {
+    var idx = -1;
+    for (var i = 0; i < inboxQueue.length; i++) {
+      if (inboxQueue[i].id === id) { idx = i; break; }
+    }
+    if (idx === -1) return false;
+    inboxQueue.splice(idx, 1);
+    delete inboxSuggestData[id];
+    delete inboxSuggestDone[id];
+    inboxIgnored++;
+    renderInboxQueue();
+    return true;
   }
 
   // ---- tags ----
@@ -4131,6 +4171,10 @@
   var inboxQueue = [];
   // Items already triaged in this session, in the order they were handled.
   var inboxDone = [];
+  // Items dropped from the queue with "Ignore" during this session. They are
+  // counted apart from the triaged ones, because an ignored item was thrown
+  // away rather than triaged, and the empty-state message says so.
+  var inboxIgnored = 0;
   // True while an inbox page request is in flight. A single flag covers both
   // the fresh load and a "load more" page: refresh() parks an inbox reload
   // while this is set (and drainRefresh() replays it once the request
@@ -4199,6 +4243,7 @@
       var items = Array.isArray(data.items) ? data.items : [];
       inboxQueue = items.slice();
       inboxDone = [];
+      inboxIgnored = 0;
       // The queue is a fresh set of items, so the recommendations and the
       // fetch marks from the previous load are dropped with it. Keeping them
       // would carry a card's chips over to a different item that happens to
@@ -4317,9 +4362,19 @@
       html += renderInboxCard(item);
     });
     if (!inboxQueue.length) {
-      html = inboxDone.length
-        ? '<p class="empty">Inbox cleared. ' + inboxDone.length + " item" +
-          (inboxDone.length === 1 ? "" : "s") + " triaged.</p>"
+      // The empty state counts what the session did with the queue. An
+      // ignored item was thrown away rather than triaged, so the two are
+      // reported apart.
+      var triaged = inboxDone.length;
+      var parts = [];
+      if (triaged) {
+        parts.push(triaged + " item" + (triaged === 1 ? "" : "s") + " triaged");
+      }
+      if (inboxIgnored) {
+        parts.push(inboxIgnored + " ignored");
+      }
+      html = parts.length
+        ? '<p class="empty">Inbox cleared. ' + parts.join(", ") + ".</p>"
         : '<p class="empty">Nothing in the inbox. Nice.</p>';
     }
     // The queue is rebuilt wholesale, so any open status menu is about to be
@@ -4384,6 +4439,11 @@
       '<div class="item-actions">' +
       '<button class="btn btn-small" type="button" data-inbox-apply="' + esc(item.id) + '">Apply tags</button>' +
       '<button class="btn btn-small" type="button" data-inbox-done="' + esc(item.id) + '">Done</button>' +
+      // Ignore is the way out for an item the user does not care about: it
+      // deletes the item outright, behind the shared delete confirmation. It
+      // is styled as destructive so it does not read as a peer of the two
+      // triage buttons.
+      '<button class="btn btn-small danger" type="button" data-inbox-ignore="' + esc(item.id) + '">Ignore</button>' +
       "</div>" +
       "</div></div>";
   }

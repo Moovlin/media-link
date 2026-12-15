@@ -99,6 +99,25 @@ Vanilla JavaScript for the UI (no build step).
   review panel lists what the session changed and can revert any of it. The
   `inbox` marker is hidden from the picker and is dropped from the write, so
   applying a card takes the item out of the inbox for good.
+- Each inbox card also carries an **"Ignore"** button for the items the user
+  does not care about. It does not tag anything: it opens the *shared* delete
+  confirmation and, once confirmed, deletes the item outright
+  (`DELETE /api/v1/items/{id}`). The confirmation is the shared `#delete-modal`
+  the main list and the detail page use, so there is one delete flow in the
+  app, not two. That means `inbox.html` includes the `deleteModal` template.
+  Two details make the shared flow work from the inbox:
+  - `openDelete` looks the title up in `itemsById` **or** in the inbox queue
+    (`inboxItemById`). The inbox keeps its own copy of the items, so without
+    the second lookup the confirmation would name a raw id instead of the
+    item's title.
+  - `confirmDelete` calls `dropInboxItem`, which splices the item out of
+    `inboxQueue` and drops its cached recommendations. The queue is updated
+    **in place** rather than reloaded, so the rest of the pass keeps its cards
+    and the user's pending tag ticks. No reload is needed either: the item is
+    gone from the server, so it cannot come back with the next page.
+    An ignored item is counted in `inboxIgnored`, apart from the triaged ones
+    in `inboxDone`: it was thrown away rather than triaged, so the empty-state
+    message reports the two separately ("1 item triaged, 1 ignored").
 - The inbox **paginates** like the main list: it asks for the `inbox` tag oldest
   first and follows the API's `next_cursor`, so a queue longer than one page
   loads as the user scrolls. The sentinel and the "Load more" button are the

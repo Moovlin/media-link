@@ -22,7 +22,8 @@ entry-point block named after the page (`index`, `item`, `tags`, `stats`,
   panel that lists the changes made during the session. The sentinel and the
   button have their own ids (`#inbox-sentinel`, `#inbox-load-more-wrap`,
   `#inbox-load-more`) rather than the main list's, because the two pages share
-  one document.
+  one document. It also includes the shared `deleteModal`, because a card's
+  "Ignore" button opens that confirmation.
 - `item.html` — item detail shell plus an inline edit form.
 - `tags.html` — tags table and new/rename tag modal.
 - `stats.html` — stats container fed by `app.js`.
