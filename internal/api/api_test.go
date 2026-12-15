@@ -30,6 +30,32 @@ type testEnv struct {
 	token   string
 }
 
+// defaultQueueMarkDone returns the shipped default for the QueueMarkDone option,
+// derived from config.Load() rather than a hardcoded value, so a test claiming
+// "by default" actually exercises the real default. Environment variables that
+// could affect Load's validation are pinned to safe values, while the option
+// itself is read with its env var cleared.
+func defaultQueueMarkDone(t *testing.T) bool {
+	t.Helper()
+	t.Setenv("MEDIALINK_QUEUE_MARK_DONE", "")
+	for _, name := range []string{
+		"PG_URL", "PG_HOST", "PG_PORT", "PG_DATABASE", "PG_USER", "PG_PASSWORD", "PG_SSLMODE",
+	} {
+		t.Setenv("MEDIALINK_"+name, "")
+	}
+	t.Setenv("MEDIALINK_DB_DRIVER", "sqlite")
+	t.Setenv("MEDIALINK_DB_DSN", "data/medialink.db")
+	t.Setenv("MEDIALINK_PORT", "8080")
+	t.Setenv("MEDIALINK_AUTH_STRATEGIES", "token")
+	t.Setenv("MEDIALINK_NOTIFY_ENABLED", "false")
+	t.Setenv("MEDIALINK_FEED_ENABLED", "false")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return cfg.QueueMarkDone
+}
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	cfg := &config.Config{
@@ -39,6 +65,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		MetadataFetchEnabled: false,
 		MetadataFetchTimeout: time.Second,
 		MetadataMaxBodyBytes: 1 << 20,
+		// Mirrors the shipped default so the rest of the suite behaves like
+		// production; TestQueueMarkDone verifies the default via config.Load.
+		QueueMarkDone: true,
 	}
 	return newTestEnvWithFetcher(t, cfg, nil)
 }

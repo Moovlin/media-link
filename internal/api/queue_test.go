@@ -25,7 +25,7 @@ type problemResponse struct {
 	Status int    `json:"status"`
 }
 
-// queueTestConfig builds a config like newTestEnv does, but lets a test turn on
+// queueTestConfig builds a config like newTestEnv does, but lets a test choose
 // the QueueMarkDone option it needs to exercise.
 func queueTestConfig(t *testing.T, markDone bool) *config.Config {
 	t.Helper()
@@ -476,8 +476,32 @@ func TestQueueMarkDone(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled by default", func(t *testing.T) {
-		env := newTestEnv(t)
+	t.Run("enabled by default", func(t *testing.T) {
+		defaultMarkDone := defaultQueueMarkDone(t)
+		if !defaultMarkDone {
+			t.Fatal("QueueMarkDone shipped default = false, want true")
+		}
+		env := newTestEnvWithFetcher(t, queueTestConfig(t, defaultMarkDone), nil)
+		item := createQueueItem(t, env, "Alpha")
+		enqueueItem(t, env, item.ID)
+
+		rec := env.do(t, http.MethodPost, "/api/v1/queue/next", "", true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("next status = %d: %s", rec.Code, rec.Body.String())
+		}
+		played := decode[model.QueueEntry](t, rec)
+		if played.Item == nil || played.Item.Status != "done" {
+			t.Fatalf("returned item status = %+v, want done by default", played.Item)
+		}
+
+		got := decode[model.Item](t, env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true))
+		if got.Status != "done" {
+			t.Errorf("persisted status = %q, want done by default", got.Status)
+		}
+	})
+
+	t.Run("disabled explicitly", func(t *testing.T) {
+		env := newTestEnvWithFetcher(t, queueTestConfig(t, false), nil)
 		item := createQueueItem(t, env, "Alpha")
 		enqueueItem(t, env, item.ID)
 
@@ -492,7 +516,7 @@ func TestQueueMarkDone(t *testing.T) {
 
 		got := decode[model.Item](t, env.do(t, http.MethodGet, "/api/v1/items/"+item.ID, "", true))
 		if got.Status != "planned" {
-			t.Errorf("status = %q, want planned when QueueMarkDone is off", got.Status)
+			t.Errorf("status = %q, want planned when QueueMarkDone is explicitly off", got.Status)
 		}
 	})
 }

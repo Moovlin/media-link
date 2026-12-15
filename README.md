@@ -407,10 +407,9 @@ feeds are often served from a high port. The full guide is in `docs/feeds.md`.
 ### Queue
 
 The watch queue (`/queue`) is an ordered list of items worked through one at a
-time. Consuming an entry only moves it to the consumed history; the item's
-status is left alone, because the queue is about playback and the status is the
-user's own bookkeeping. Set `MEDIALINK_QUEUE_MARK_DONE=true` to also mark the
-item `done` when its entry is consumed.
+time. Consuming an entry moves it to the consumed history and, by default, sets
+the item's status to `done`. Set `MEDIALINK_QUEUE_MARK_DONE=false` to leave the
+item's status alone when its entry is consumed.
 
 The item list marks the items that are currently in the queue, so an
 already-queued item is recognisable on the main page. Only an active entry
@@ -418,7 +417,7 @@ counts: once an entry has been consumed the item loses its mark again.
 
 | Variable | Default | Description |
 |---|---|---|
-| `QUEUE_MARK_DONE` | `false` | Set an item's status to `done` when its queue entry is consumed |
+| `QUEUE_MARK_DONE` | `true` | Set an item's status to `done` when its queue entry is consumed; set to `false` to leave the status alone |
 
 ### SQLite
 

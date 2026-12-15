@@ -61,8 +61,9 @@ type Config struct {
 	FeedInboxTag     string
 
 	// QueueMarkDone makes consuming a queue entry also set the item's
-	// status to "done". It is off by default: the queue is about playback,
-	// and the item's status is the user's own bookkeeping.
+	// status to "done". It is on by default: consuming a queue entry marks
+	// the item done; set MEDIALINK_QUEUE_MARK_DONE=false to leave the item's
+	// status alone.
 	QueueMarkDone bool
 
 	AuthStrategies    []string
@@ -117,7 +118,7 @@ func Load() (*Config, error) {
 		NotifyInboxTag:         strings.ToLower(strings.TrimSpace(envStr("NOTIFY_TAG", "inbox"))),
 		FeedEnabled:            envBool("FEED_ENABLED", false),
 		FeedInboxTag:           strings.ToLower(strings.TrimSpace(envStr("FEED_INBOX_TAG", "inbox"))),
-		QueueMarkDone:          envBool("QUEUE_MARK_DONE", false),
+		QueueMarkDone:          envBool("QUEUE_MARK_DONE", true),
 	}
 
 	var err error

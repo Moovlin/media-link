@@ -21,7 +21,7 @@ fetcher, config and logger; `New()` constructs it.
   is already queued), NextQueueEntry (consumes the head; 404 on an empty queue),
   ReorderQueueEntry (400 for a negative position or a consumed entry),
   DeleteQueueEntry (204) and RestoreQueueEntry. Consuming sets the item's status
-  to `done` when `QUEUE_MARK_DONE` is enabled.
+  to `done` unless `QUEUE_MARK_DONE` is turned off (it is on by default).
 - `metadata.go` — FetchMetadata (returns metadata, or saves title/description/
   thumbnail onto an item when `item_id` is supplied, honoring `overwrite`);
   maps fetcher sentinel errors to 503/422/415/504/502; `FetchMetadataDisabled`

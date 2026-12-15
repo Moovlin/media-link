@@ -54,11 +54,11 @@ section keeps the history.
 
 The original open questions are answered; there are none left.
 
-1. **Does "next" mark the item `done`?** Neither always nor never: it is a
-   config flag, `MEDIALINK_QUEUE_MARK_DONE` (default `false`). When true,
-   consuming an entry also sets the item's status to `done`. Off by default
-   because the queue is about playback and the item's status is the user's own
-   bookkeeping.
+1. **Does "next" mark the item `done`?** Yes by default, but configurable: it
+   is a config flag, `MEDIALINK_QUEUE_MARK_DONE` (default `true`). Consuming an
+   entry sets the item's status to `done`; setting the flag to `false` leaves
+   the status alone. On by default so working through the queue also updates the
+   user's bookkeeping, while turning it off keeps the queue about playback only.
 2. **Per-item expiry?** No. There is no expiry for now.
 3. **Does popping remove or mark consumed?** Mark consumed. The entry keeps its
    row with a `consumed_at` timestamp and remains visible as history. Restoring
@@ -155,8 +155,8 @@ because it mutates state.
 
 ### Configuration
 
-`MEDIALINK_QUEUE_MARK_DONE` (boolean, default `false`). When true, consuming an
-entry also sets the item's `status` to `done`.
+`MEDIALINK_QUEUE_MARK_DONE` (boolean, default `true`). Consuming an entry sets
+the item's `status` to `done`; set it to `false` to leave the status alone.
 
 ### Web UI
 
@@ -227,7 +227,8 @@ A `/queue` page, with a nav link:
   renumbering, delete, and the change token.
 - `internal/api/queue_test.go` — 11 test groups: auth, lifecycle, create
   errors, next, `include_consumed`, reorder, delete, restore,
-  `QueueMarkDone` on and off, change-token stamping, payload shape.
+  `QueueMarkDone` default on and explicit off, change-token stamping, payload
+  shape.
 - `tests/queue.test.js` — jsdom behaviour for the page (player, list, history,
   escaping, a rejected `javascript:` embed URL, move/restore/remove calls) and
   for the add-to-queue controls (success, double-click guard, 409, failure).
