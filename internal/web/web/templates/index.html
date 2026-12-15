@@ -43,6 +43,11 @@
            rather than in the filter panel, because the panel is collapsed
            by default and the filter has to be visible while it is on. -->
       <div class="tag-filter" id="f-tag-filter" hidden></div>
+
+      <!-- The active media-type filter chip. A type with no matching items is
+           left out of the bar, so the chip is what keeps the filter visible
+           and removable while the filter panel is collapsed. -->
+      <div class="type-filter" id="f-type-filter" hidden></div>
     </div>
 
     <div id="filter-advanced" class="filter-panel" role="group"
@@ -104,6 +109,7 @@
   <div id="type-bar" class="type-bar" role="img"
        aria-label="Distribution of items by media type"></div>
   <div id="type-bar-legend" class="type-bar-legend"></div>
+  <p id="type-bar-empty" class="type-bar-empty" hidden></p>
 </section>
 
 <section class="list-section">

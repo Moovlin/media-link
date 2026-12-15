@@ -681,6 +681,14 @@ p {
   display: inline-block;
 }
 
+/* The note that stands in for the bar when the filters match no items at all.
+   Without it an empty strip and an empty legend read as a broken bar. */
+.type-bar-empty {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
 /* ----------------------- fields -------------------------- */
 input,
 select,
@@ -1756,16 +1764,19 @@ select[multiple] {
   align-self: flex-start;
 }
 
-/* The chip that shows the active tag filter. The remove button sits inside
-   the chip, so the chip needs to be a flex row rather than an inline block. */
-#f-tag-filter .chip {
+/* The chips that show the active tag and media-type filters. The remove
+   button sits inside the chip, so the chip needs to be a flex row rather than
+   an inline block. */
+#f-tag-filter .chip,
+#f-type-filter .chip {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
   margin: 0;
 }
 
-#f-tag-filter .icon-btn {
+#f-tag-filter .icon-btn,
+#f-type-filter .icon-btn {
   padding: 0 0.3rem;
   font-size: 0.9rem;
   line-height: 1;
@@ -1775,13 +1786,15 @@ select[multiple] {
   cursor: pointer;
 }
 
-#f-tag-filter .icon-btn:hover {
+#f-tag-filter .icon-btn:hover,
+#f-type-filter .icon-btn:hover {
   color: var(--text);
 }
 
-/* The active tag filter chip sits in the search bar, next to the filter
+/* The active filter chips sit in the search bar, next to the filter
    button, so the filter that is on is visible without opening the panel. */
-.tag-filter {
+.tag-filter,
+.type-filter {
   flex: 0 0 auto;
   display: flex;
   align-items: center;

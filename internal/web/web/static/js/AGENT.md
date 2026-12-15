@@ -32,9 +32,20 @@ Vanilla JavaScript for the UI (no build step).
   from a filtered `/api/v1/stats` request carrying the same filters as the
   list. So a status, type, tag, rating or search filter narrows the counts,
   and with a type filter active the other types are genuinely zero.
-  The bar still lists every known type, so it stays a cross-type navigator —
-  a type with no matches can still be clicked, and clicking the active type
-  clears the filter.
+  A type with **no** items under the active filters is left out of the bar
+  altogether — no segment and no line in the legend — so the bar only ever
+  names the types that are actually there. When nothing matches at all, the
+  bar section says so (`#type-bar-empty`) instead of showing an empty strip
+  that would read as a broken bar. The note distinguishes an empty library
+  ("No items yet.") from items that are merely filtered out ("No items match
+  the current filters."), and stays neutral until the unfiltered stats
+  response says which it is, so the same boot race as the list's empty-state
+  copy cannot leave it wrong. Because a type filter with no matches no longer
+  has a segment to show it is on, the active media-type filter is also drawn
+  as a removable chip in the search bar (`#f-type-filter`), like the tag
+  filter chip, so it stays visible and can be taken back while the filter
+  panel is collapsed. A type the filters exclude is still reachable through
+  the media-type select, which is built from the whole library.
   That needs two `/stats` requests, because the two answers are different:
   an **unfiltered** one enriches the media-type list (a filtered response
   would drop the types that currently have no matches, and they could then

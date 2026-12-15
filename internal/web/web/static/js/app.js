@@ -579,6 +579,22 @@
     return out;
   }
 
+  // typeBarEmptyMessage picks the note shown when the filtered total is zero.
+  // Like emptyListMessage, it has three cases: the unfiltered status counts
+  // have not landed yet (neutral copy, so a user with items is never told the
+  // library is empty), the whole library has no items at all (no filter is
+  // hiding anything), or the library has items that the active filters
+  // exclude. statusCounts holds the UNFILTERED by_status buckets, never the
+  // filtered response the bar itself draws from.
+  function typeBarEmptyMessage() {
+    if (statusCounts === null) return "No items to show.";
+    var hasItems = statusCounts.some(function (b) {
+      return b && b.count > 0;
+    });
+    if (!hasItems) return "No items yet.";
+    return "No items match the current filters.";
+  }
+
   function renderTypeBar() {
     var bar = document.getElementById("type-bar");
     var legend = document.getElementById("type-bar-legend");
@@ -601,22 +617,22 @@
     var used = 0;
     buckets.forEach(function (b, i) {
       var count = b.count || 0;
+      // A type with no items under the active filters is left out of the bar
+      // entirely: it has no width in the strip and no line in the legend, so
+      // the bar only ever names the types that are actually there. A type the
+      // filters exclude is still reachable through the media-type select,
+      // which is built from the whole library.
+      if (count <= 0) return;
       var color = colorForMediaType(b.value);
-      if (count > 0) {
-        var isLast = i === lastRendered;
-        var pct = (count / total) * 100;
-        var width = isLast ? (100 - used) : pct;
-        used += pct;
-        html += '<button type="button" class="type-bar-seg" ' +
-          'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '" ' +
-          'style="width:' + width.toFixed(2) + '%;background:' + color + '" ' +
-          'title="' + esc(b.value) + ': ' + count + ' (' + pct.toFixed(1) + '%)" ' +
-          'aria-label="' + esc(b.value) + ', ' + count + ' items"></button>';
-      }
-      // The legend always lists every known type, including 0-count ones (and
-      // when the filtered total is 0), so the bar stays a cross-type navigator:
-      // the user can click a filtered-out type or click again to clear the
-      // active type filter instead of being left with no controls.
+      var isLast = i === lastRendered;
+      var pct = (count / total) * 100;
+      var width = isLast ? (100 - used) : pct;
+      used += pct;
+      html += '<button type="button" class="type-bar-seg" ' +
+        'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '" ' +
+        'style="width:' + width.toFixed(2) + '%;background:' + color + '" ' +
+        'title="' + esc(b.value) + ': ' + count + ' (' + pct.toFixed(1) + '%)" ' +
+        'aria-label="' + esc(b.value) + ', ' + count + ' items"></button>';
       legendHtml += '<button type="button" class="type-bar-legend-item" ' +
         'data-type="' + esc(b.value) + '" data-media-type="' + esc(b.value) + '">' +
         '<span class="type-bar-swatch" style="background:' + color + '"></span>' +
@@ -624,6 +640,15 @@
     });
     bar.innerHTML = html;
     if (legend) legend.innerHTML = legendHtml;
+
+    // Nothing under the current filters means there is no distribution to
+    // draw. Say so, rather than leaving an empty strip and an empty legend
+    // that read as a broken bar.
+    var empty = document.getElementById("type-bar-empty");
+    if (empty) {
+      empty.textContent = total <= 0 ? typeBarEmptyMessage() : "";
+      empty.hidden = total > 0;
+    }
     syncTypeBarActive();
   }
 
@@ -1112,6 +1137,15 @@
       if (!btn) return;
       setTagFilter("");
     });
+    // The media-type filter chip has its own remove button and attribute, so
+    // clearing it cannot be confused with removing a tag filter. Clearing goes
+    // through the same select-and-applyFilters path as the other type controls.
+    document.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-clear-type]") : null;
+      if (!btn) return;
+      setVal("f-type", "");
+      applyFilters();
+    });
   }
 
   function hide(id) {
@@ -1341,6 +1375,7 @@
     count.textContent = String(n);
     toggle.classList.toggle("is-active", n > 0);
     renderTagFilterChip();
+    renderTypeFilterChip();
   }
 
   // renderTagFilterChip draws the chip that shows the active tag filter. The
@@ -1361,6 +1396,28 @@
       esc(state.tag) +
       '<button type="button" class="btn icon-btn" data-clear-tag="' + esc(state.tag) + '"' +
       ' aria-label="Remove the ' + esc(state.tag) + ' tag filter">×</button>' +
+      "</span>";
+  }
+
+  // renderTypeFilterChip draws the chip that shows the active media-type
+  // filter. A type with no matches is left out of the bar entirely, so
+  // without this chip an active type filter would have no visible control in
+  // the bar at all. It sits in the search bar next to the tag chip because
+  // the filter panel is collapsed by default.
+  function renderTypeFilterChip() {
+    var holder = document.getElementById("f-type-filter");
+    if (!holder) return;
+    var type = state.types && state.types.length ? state.types[0] : "";
+    if (!type) {
+      holder.innerHTML = "";
+      holder.hidden = true;
+      return;
+    }
+    holder.hidden = false;
+    holder.innerHTML = '<span class="chip" data-type-filter="' + esc(type) + '">' +
+      esc(type) +
+      '<button type="button" class="btn icon-btn" data-clear-type="' + esc(type) + '"' +
+      ' aria-label="Remove the ' + esc(type) + ' media type filter">×</button>' +
       "</span>";
   }
 
@@ -1657,6 +1714,11 @@
     // the user may have switched filters while the request was in flight.
     var plannedOnly = state.statuses.length === 1 && state.statuses[0] === STATUS_DEFAULT;
     if (message && plannedOnly) message.textContent = emptyListMessage();
+    // The bar's note has the same boot race: a filtered response can land
+    // first and show the neutral copy while the unfiltered counts are still
+    // in flight. Correct it once the whole-library answer is known.
+    var note = document.getElementById("type-bar-empty");
+    if (note && !note.hidden) note.textContent = typeBarEmptyMessage();
   }
 
   // diffRender replaces the contents of the list with the new page, animating

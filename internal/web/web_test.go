@@ -496,7 +496,7 @@ func TestIndexTypeBarMarkup(t *testing.T) {
 	}
 	body := render(t, h, "/", false)
 
-	for _, want := range []string{`id="type-bar"`, `id="type-bar-legend"`} {
+	for _, want := range []string{`id="type-bar"`, `id="type-bar-legend"`, `id="type-bar-empty"`, `id="f-type-filter"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
 		}

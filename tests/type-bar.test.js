@@ -37,6 +37,7 @@ function boot(stats, withUnknown) {
     <section id="type-bar-section" class="type-bar-section" aria-label="Media type distribution">
       <div id="type-bar" class="type-bar" role="img" aria-label="Distribution of items by media type"></div>
       <div id="type-bar-legend" class="type-bar-legend"></div>
+      <p id="type-bar-empty" class="type-bar-empty" hidden></p>
     </section>
     <form id="filter-form">
       <input id="f-q" type="search">
@@ -45,7 +46,9 @@ function boot(stats, withUnknown) {
       <select id="f-min-rating">${ratingOptions}</select>
       <select id="f-max-rating">${ratingOptions}</select>
       <select id="f-sort"><option value="created_at:desc">x</option></select>
+      <button id="f-toggle" type="button">Filters <span id="f-count" hidden>0</span></button>
       <div id="f-tag-filter" hidden></div>
+      <div id="f-type-filter" hidden></div>
     </form>
     <div id="toast-container"></div>
   </body></html>`;
@@ -337,7 +340,7 @@ test("every filter is sent to stats", async function () {
   }
 });
 
-test("type filter keeps the other types rendered with count 0", async function () {
+test("type filter leaves the other types out of the bar entirely", async function () {
   const w = boot(function (filters) {
     const types = filterValues(filters, ["types", "type"]);
     if (types.indexOf("book") !== -1) {
@@ -351,12 +354,75 @@ test("type filter keeps the other types rendered with count 0", async function (
   await settle(w);
 
   assert.ok(filterValues(lastStatsCall(w), ["types", "type"]).indexOf("book") !== -1);
-  assert.strictEqual(legendCount(w, "book"), "2");
-  assert.strictEqual(legendCount(w, "movie"), "0", "other type is present in the legend with count 0");
+  assert.strictEqual(legendCount(w, "book"), "2", "the selected type is listed with its count");
 
-  // The zero-count type stays in the bar section so the user can click it.
+  // A type with no items under the active filters is not named at all: it has
+  // no width in the strip and no line in the legend.
+  assert.strictEqual(legendCount(w, "movie"), null, "a zero-count type is not listed in the legend");
   const movie = w.document.querySelector('#type-bar-section [data-type="movie"]');
-  assert.ok(movie, "movie remains rendered in the bar/legend");
+  assert.strictEqual(movie, null, "a zero-count type is not rendered in the bar section");
+});
+
+test("a zero-count type is left out of the legend", async function () {
+  const w = boot({
+    ok: true,
+    data: {
+      by_type: [
+        { value: "book", count: 3 },
+        { value: "movie", count: 1 },
+        { value: "article", count: 0 },
+      ],
+    },
+  });
+  await settle(w);
+
+  assert.strictEqual(legendCount(w, "book"), "3");
+  assert.strictEqual(legendCount(w, "movie"), "1");
+  assert.strictEqual(legendCount(w, "article"), null, "the zero-count type has no legend line");
+
+  const legendTypes = Array.from(w.document.querySelectorAll("#type-bar-legend .type-bar-legend-item"))
+    .map(function (item) { return item.getAttribute("data-type"); });
+  assert.ok(legendTypes.indexOf("article") === -1, "legend types: " + legendTypes.join(","));
+});
+
+test("an empty filtered set shows a note instead of an empty bar", async function () {
+  const w = boot({
+    ok: true,
+    data: {
+      by_type: [
+        { value: "book", count: 0 },
+        { value: "movie", count: 0 },
+      ],
+    },
+  });
+  await settle(w);
+
+  const note = w.document.getElementById("type-bar-empty");
+  assert.ok(note, "the note element exists");
+  assert.strictEqual(note.hidden, false, "the note is shown when nothing matches");
+  assert.ok(note.textContent.trim().length > 0, "the note has text: " + note.textContent);
+  assert.strictEqual(w.document.querySelectorAll("#type-bar .type-bar-seg").length, 0, "no segments");
+  assert.strictEqual(w.document.querySelectorAll("#type-bar-legend .type-bar-legend-item").length, 0, "no legend entries");
+});
+
+test("the note is hidden once items match again", async function () {
+  const w = boot(function (filters) {
+    const status = filterValues(filters, ["statuses", "status"]);
+    if (status.indexOf("done") !== -1) {
+      return Promise.resolve({ ok: true, data: { by_type: [{ value: "book", count: 4 }] } });
+    }
+    return Promise.resolve({ ok: true, data: { by_type: [{ value: "book", count: 0 }] } });
+  });
+  await settle(w);
+
+  const note = w.document.getElementById("type-bar-empty");
+  assert.strictEqual(note.hidden, false, "shown while nothing matches");
+
+  setFilter(w, "f-status", "done");
+  await settle(w);
+
+  assert.strictEqual(note.hidden, true, "hidden once items match");
+  assert.strictEqual(legendCount(w, "book"), "4");
 });
 
 test("segment widths sum to 100% when the last bucket has count 0", async function () {
@@ -420,6 +486,176 @@ test("bar keeps previous numbers while a stats request is in flight", async func
   });
   await settle(w);
   assert.strictEqual(legendCount(w, "book"), "1", "bar updates once the response arrives");
+});
+
+test("an empty library note does not blame the filters", async function () {
+  const w = boot(function (filters) {
+    if (!filters) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          by_type: [],
+          by_status: [{ value: "planned", count: 0 }, { value: "done", count: 0 }],
+        },
+      });
+    }
+    return Promise.resolve({ ok: true, data: { by_type: [] } });
+  });
+  await settle(w);
+
+  const note = w.document.getElementById("type-bar-empty");
+  assert.strictEqual(note.hidden, false, "the note is shown");
+  assert.ok(/no items yet/i.test(note.textContent), "note says the library is empty: " + note.textContent);
+  assert.ok(!/filter/i.test(note.textContent), "empty library note must not blame filters: " + note.textContent);
+});
+
+test("a filtered-out library note blames the filters", async function () {
+  const w = boot(function (filters) {
+    if (!filters) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          by_type: [{ value: "book", count: 2 }],
+          by_status: [{ value: "planned", count: 2 }],
+        },
+      });
+    }
+    const status = filterValues(filters, ["statuses", "status"]);
+    if (status.indexOf("done") !== -1) {
+      return Promise.resolve({ ok: true, data: { by_type: [] } });
+    }
+    return Promise.resolve({ ok: true, data: { by_type: [{ value: "book", count: 2 }] } });
+  });
+  await settle(w);
+  assert.strictEqual(w.document.getElementById("type-bar-empty").hidden, true, "no note while items match");
+
+  setFilter(w, "f-status", "done");
+  await settle(w);
+
+  const note = w.document.getElementById("type-bar-empty");
+  assert.strictEqual(note.hidden, false, "the note is shown");
+  assert.strictEqual(note.textContent.trim(), "No items match the current filters.");
+});
+
+test("the note stays neutral until the unfiltered counts land, then corrects itself", async function () {
+  let resolveUnfiltered;
+  let unfilteredCalls = 0;
+  const w = boot(function (filters) {
+    if (!filters) {
+      unfilteredCalls += 1;
+      return new Promise(function (resolve) { resolveUnfiltered = resolve; });
+    }
+    return Promise.resolve({ ok: true, data: { by_type: [] } });
+  });
+  await settle(w);
+
+  const note = w.document.getElementById("type-bar-empty");
+  assert.strictEqual(note.hidden, false, "the note is shown");
+  const neutral = note.textContent.trim();
+  assert.ok(neutral.length > 0, "neutral note has text");
+  assert.ok(!/no items yet/i.test(neutral), "statusCounts === null must not claim the library is empty: " + neutral);
+  assert.ok(!/filter/i.test(neutral), "statusCounts === null must not blame the filters: " + neutral);
+
+  assert.strictEqual(unfilteredCalls, 1, "the unfiltered stats request was made");
+  resolveUnfiltered({
+    ok: true,
+    data: {
+      by_type: [],
+      by_status: [{ value: "planned", count: 0 }],
+    },
+  });
+  await settle(w);
+  assert.strictEqual(note.textContent.trim(), "No items yet.", "the note corrects once the unfiltered counts land");
+});
+
+test("an active type filter gets a removable chip even when it matches nothing", async function () {
+  const w = boot(function (filters) {
+    if (!filters) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          by_type: [{ value: "book", count: 3 }],
+          by_status: [{ value: "planned", count: 3 }],
+        },
+      });
+    }
+    const types = filterValues(filters, ["types", "type"]);
+    if (types.indexOf("book") !== -1) {
+      return Promise.resolve({ ok: true, data: { by_type: [] } });
+    }
+    return Promise.resolve(STATS);
+  });
+  await settle(w);
+
+  setFilter(w, "f-type", "book");
+  await settle(w);
+
+  const holder = w.document.getElementById("f-type-filter");
+  assert.strictEqual(holder.hidden, false, "the type chip holder is visible");
+  assert.ok(holder.textContent.indexOf("book") !== -1, "the chip names the active type: " + holder.textContent);
+  const remove = holder.querySelector("[data-clear-type]");
+  assert.ok(remove, "the chip has a remove button");
+  assert.strictEqual(w.document.querySelectorAll("#type-bar .type-bar-seg").length, 0, "no segments for the excluded type");
+
+  const before = w.__listCalls;
+  click(remove);
+  await settle(w);
+
+  assert.ok(w.__listCalls > before, "removing the chip reloads the list");
+  assert.strictEqual(w.document.getElementById("f-type").value, "", "the select was cleared");
+  assert.strictEqual(holder.hidden, true, "the chip holder is hidden again");
+  assert.strictEqual(holder.textContent, "", "the chip was removed");
+  const types = w.__lastListParams && w.__lastListParams.types;
+  assert.ok(!types || types.length === 0, "the list request goes out without a type: " + JSON.stringify(w.__lastListParams));
+});
+
+test("the type chip disappears when the filter is cleared from the select or bar", async function () {
+  const w = boot(STATS);
+  await settle(w);
+
+  setFilter(w, "f-type", "movie");
+  await settle(w);
+  const holder = w.document.getElementById("f-type-filter");
+  assert.strictEqual(holder.hidden, false);
+  assert.ok(holder.textContent.indexOf("movie") !== -1);
+
+  setFilter(w, "f-type", "");
+  await settle(w);
+  assert.strictEqual(holder.hidden, true, "clearing #f-type hides the chip");
+  assert.strictEqual(holder.textContent, "");
+
+  click(w.document.querySelector('#type-bar .type-bar-seg[data-type="book"]'));
+  await settle(w);
+  assert.strictEqual(holder.hidden, false, "picking a type from the bar shows the chip");
+  assert.ok(holder.textContent.indexOf("book") !== -1);
+
+  // The bar is redrawn when its stats refresh, so re-query the live segment.
+  click(w.document.querySelector('#type-bar .type-bar-seg[data-type="book"]'));
+  await settle(w);
+  assert.strictEqual(holder.hidden, true, "clicking the active segment clears the chip");
+});
+
+test("removing the type chip does not disturb the tag filter chip", async function () {
+  const w = boot(STATS);
+  await settle(w);
+
+  clickTagChip(w, "work");
+  await settle(w);
+  setFilter(w, "f-type", "book");
+  await settle(w);
+
+  const tagHolder = w.document.getElementById("f-tag-filter");
+  const typeHolder = w.document.getElementById("f-type-filter");
+  assert.ok(tagHolder.textContent.indexOf("work") !== -1);
+  assert.ok(typeHolder.textContent.indexOf("book") !== -1);
+
+  click(typeHolder.querySelector("[data-clear-type]"));
+  await settle(w);
+
+  assert.strictEqual(w.document.getElementById("f-type").value, "");
+  assert.strictEqual(typeHolder.hidden, true);
+  assert.strictEqual(tagHolder.hidden, false, "the tag chip is still shown");
+  assert.ok(tagHolder.textContent.indexOf("work") !== -1, "the tag filter is untouched");
 });
 
 (async function () {
