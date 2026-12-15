@@ -17,8 +17,12 @@ entry-point block named after the page (`index`, `item`, `tags`, `stats`,
   suggestion row, because the picker carries the recommendations itself. The
   picker and the search are addressed by a "scope" suffix that `app.js`
   shares with the inbox cards.
-- `inbox.html` — inbox page: the triage queue container and the review panel
-  that lists the changes made during the session.
+- `inbox.html` — inbox page: the triage queue container, the scroll sentinel
+  and load-more button that pull in the next page of the queue, and the review
+  panel that lists the changes made during the session. The sentinel and the
+  button have their own ids (`#inbox-sentinel`, `#inbox-load-more-wrap`,
+  `#inbox-load-more`) rather than the main list's, because the two pages share
+  one document.
 - `item.html` — item detail shell plus an inline edit form.
 - `tags.html` — tags table and new/rename tag modal.
 - `stats.html` — stats container fed by `app.js`.

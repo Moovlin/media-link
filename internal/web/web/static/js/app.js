@@ -679,6 +679,8 @@
       .getElementById("new-tag").addEventListener("click", function () { openTagModal(""); });
     document.getElementById("load-more") && document
       .getElementById("load-more").addEventListener("click", loadMore);
+    document.getElementById("inbox-load-more") && document
+      .getElementById("inbox-load-more").addEventListener("click", loadMoreInbox);
     document.getElementById("create-form") && document
       .getElementById("create-form").addEventListener("submit", function (e) { e.preventDefault(); saveCreate(); });
     document.getElementById("c-status") && document
@@ -3626,8 +3628,24 @@
   var inboxQueue = [];
   // Items already triaged in this session, in the order they were handled.
   var inboxDone = [];
-  // True while an inbox page request is in flight.
+  // True while an inbox page request is in flight. A single flag covers both
+  // the fresh load and a "load more" page: refresh() parks an inbox reload
+  // while this is set (and drainRefresh() replays it once the request
+  // settles), and the scroll observer's guard has to see the same flag or a
+  // duplicate page could start mid-append. Every request path (success,
+  // !res.ok and network failure) clears it, so nothing is left parked.
   var inboxLoading = false;
+  // The cursor for the next inbox page, and whether one exists. Both come
+  // from the API's cursor pagination; a fresh renderInbox() resets them so a
+  // cross-tab reload starts over at page one, while a triage re-render leaves
+  // them alone so the queue can still fetch the rest.
+  var inboxCursor = "";
+  var inboxHasMore = false;
+  // The observer that watches the sentinel below the inbox queue. It is
+  // separate from the main list's observer because it watches a different
+  // element, and created lazily for the same reason: IntersectionObserver is
+  // not available everywhere (older browsers, jsdom).
+  var inboxObserver = null;
   // Changes made during this session: id -> {title, before, after}. The value
   // is the tag-id list that was sent, so a revert can send the previous one.
   var inboxChanges = {};
@@ -3647,7 +3665,11 @@
       tags: [INBOX_TAG],
       sort: "created_at",
       order: "asc",
-      limit: INBOX_PAGE_SIZE
+      limit: INBOX_PAGE_SIZE,
+      // The API helper omits an empty-string parameter, so the first page is
+      // sent without a cursor and later pages carry the one from the last
+      // response.
+      cursor: inboxCursor
     };
     Object.keys(extra || {}).forEach(function (k) { q[k] = extra[k]; });
     return q;
@@ -3659,9 +3681,17 @@
     var el = document.getElementById("inbox-queue");
     if (!el) return;
     inboxLoading = true;
+    // A fresh load starts over at page one. Any cursor left from a previous
+    // pass must be dropped or the reload would fetch a later page and the
+    // user would see a random slice of the queue. Only this full reload resets
+    // the pagination state; renderInboxQueue() (used by triage and by the
+    // append path) deliberately leaves it untouched.
+    inboxCursor = "";
+    inboxHasMore = false;
+    updateInboxLoadMoreUI();
     API.listItems(inboxQuery()).then(function (res) {
       inboxLoading = false;
-      if (!res.ok) { toast("Failed to load the inbox.", "error"); return; }
+      if (!res.ok) { updateInboxLoadMoreUI(); toast("Failed to load the inbox.", "error"); return; }
       var data = res.data || {};
       var items = Array.isArray(data.items) ? data.items : [];
       inboxQueue = items.slice();
@@ -3674,7 +3704,12 @@
       inboxSuggestDone = {};
       inboxSuggestQueue = [];
       tagSearchState = {};
+      // The API paginates with a cursor: next_cursor points at the following
+      // page and has_more says whether one exists.
+      inboxCursor = data.next_cursor || data.cursor || "";
+      inboxHasMore = !!(inboxCursor || data.has_more);
       renderInboxQueue();
+      updateInboxLoadMoreUI();
       // The picker draws tag ids but the write needs names, so the tag list
       // has to be in the cache. The cards are redrawn when it arrives, and
       // the ticks the user has already made are carried over, so a late
@@ -3686,6 +3721,7 @@
       }
     }).catch(function () {
       inboxLoading = false;
+      updateInboxLoadMoreUI();
       toast("Network error.", "error");
     }).then(function () {
       // Reaches here on every settled path (success, the !res.ok early return,
@@ -3693,6 +3729,73 @@
       // that had to wait out this request.
       drainRefresh();
     });
+  }
+
+  // updateInboxLoadMoreUI reflects whether another inbox page exists, mirroring
+  // updateLoadMoreUI for the main list. The button stays in the DOM as a
+  // keyboard-accessible fallback for the automatic scrolling.
+  function updateInboxLoadMoreUI() {
+    var wrap = document.getElementById("inbox-load-more-wrap");
+    var btn = document.getElementById("inbox-load-more");
+    if (wrap) wrap.hidden = !inboxHasMore;
+    if (btn) {
+      btn.style.display = inboxHasMore ? "" : "none";
+      btn.disabled = inboxLoading;
+      btn.textContent = inboxLoading ? "Loading…" : "Load more";
+    }
+  }
+
+  // loadMoreInbox fetches the next inbox page and appends it to inboxQueue. It
+  // is a no-op while a request is in flight or when the last page was reached.
+  // The cursor only advances after a successful response: on a failed or
+  // network-errored request it stays put, so the same page is retried rather
+  // than skipped. renderInboxQueue() redraws from the appended queue, keeping
+  // the existing cards in order and the user's ticks intact.
+  function loadMoreInbox() {
+    if (inboxLoading || !inboxHasMore || !inboxCursor) return;
+    var cursor = inboxCursor;
+    inboxLoading = true;
+    updateInboxLoadMoreUI();
+    API.listItems(inboxQuery({ cursor: cursor })).then(function (res) {
+      inboxLoading = false;
+      if (!res.ok) {
+        updateInboxLoadMoreUI();
+        toast("Failed to load the inbox.", "error");
+        return;
+      }
+      var data = res.data || {};
+      var items = Array.isArray(data.items) ? data.items : [];
+      inboxQueue = inboxQueue.concat(items);
+      inboxCursor = data.next_cursor || data.cursor || "";
+      inboxHasMore = !!(inboxCursor || data.has_more);
+      renderInboxQueue();
+      updateInboxLoadMoreUI();
+    }).catch(function () {
+      inboxLoading = false;
+      updateInboxLoadMoreUI();
+      toast("Network error.", "error");
+    }).then(function () {
+      // Replays any inbox refresh that was parked while this page loaded, the
+      // same way renderInbox() does.
+      drainRefresh();
+    });
+  }
+
+  // setupInboxScrollObserver watches the sentinel below the inbox queue and
+  // loads the next page when it scrolls into view. Environments without
+  // IntersectionObserver keep the explicit "Load more" button instead. It is
+  // created once and does nothing when the inbox page is not on screen.
+  function setupInboxScrollObserver() {
+    var sentinel = document.getElementById("inbox-sentinel");
+    if (!sentinel) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    if (inboxObserver) return;
+    inboxObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) loadMoreInbox();
+      });
+    }, { rootMargin: "200px 0px" });
+    inboxObserver.observe(sentinel);
   }
 
   // renderInboxQueue redraws the queue container from inboxQueue and
@@ -4581,6 +4684,7 @@
     bindEvents();
     setupDrawer();
     setupScrollObserver();
+    setupInboxScrollObserver();
     syncFilterInputs();
     route();
     loadMediaTypes();

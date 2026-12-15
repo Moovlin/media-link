@@ -122,6 +122,12 @@ document were followed as written.
 - **Review panel**: the session keeps a client-side undo list of what it
   changed (before → after, capped at 300 entries) and the panel can revert any
   entry by sending the previous tag list back.
+- **Pagination**: the queue follows the API's `next_cursor` and loads further
+  pages as the user scrolls, with a "Load more" button as the
+  keyboard-accessible fallback — the same mechanism the main item list uses.
+  This came later than the original "one page" decision: a queue of untriaged
+  items can easily outgrow a single page, and a queue that silently stops at
+  twenty items leaves the rest unreachable.
 
 ### Changed after the first build
 

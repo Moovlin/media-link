@@ -66,6 +66,15 @@ Vanilla JavaScript for the UI (no build step).
   review panel lists what the session changed and can revert any of it. The
   `inbox` marker is hidden from the picker and is dropped from the write, so
   applying a card takes the item out of the inbox for good.
+- The inbox **paginates** like the main list: it asks for the `inbox` tag oldest
+  first and follows the API's `next_cursor`, so a queue longer than one page
+  loads as the user scrolls. The sentinel and the "Load more" button are the
+  inbox's own elements (`#inbox-sentinel`, `#inbox-load-more-wrap`,
+  `#inbox-load-more`), separate from the main list's, because both pages share
+  one document. The cursor lives outside the queue, so triaging a card — which
+  removes it from the queue and redraws it — does not disturb it; only a full
+  reload (a change in another tab) starts again at page one, since a stale
+  cursor would otherwise skip the items in between.
 - Each inbox card shows its **recommended tags** inside its picker, fetched
   from the existing `GET /api/v1/items/{id}/tag-suggestions` endpoint (the
   same signal the edit and create modals use). The endpoint runs three

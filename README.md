@@ -7,6 +7,7 @@ A small, self-hosted CRUD API for storing links to arbitrary media — books, ar
 - Create, read, update and delete media items with tags, status, rating and free-form JSON metadata
 - Filtering by query text, media type, tag, status and rating, with cursor pagination
 - An inbox page (`/inbox`): a queue of items tagged `inbox`, oldest first, with inline tag editing that advances card by card and a review panel that can revert the changes
+- The inbox paginates like the main list, so a long queue loads more items as you scroll
 - A queue page (`/queue`): an ordered watch queue worked through one item at a time, with the current item embedded, a reorderable "Up next" list and a restorable consumed history
 - Item cards mark the items that are already in the queue, so the queue state is visible without opening the queue page
 - Tag suggestions in the create and edit modals, derived from the tags of similar items — weighted by channel/site name (e.g. the YouTube channel), then URL host, media type, shared tags and wording
