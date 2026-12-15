@@ -167,6 +167,27 @@ Vanilla JavaScript for the UI (no build step).
   to "Queued". A 409 ("already queued") settles the button instead of showing
   an error; a failure restores the label. The button is disabled before the
   request goes out, so a double-click cannot send two.
+- The **quick status control** turns a card's status badge into a menu of the
+  four statuses, on the main list cards and on the inbox cards. The badge is a
+  `<button>` (`[data-status-menu]`) carrying the item id; the menu next to it
+  holds one `[data-status="…"]` option per status, marked up as a `menu` with
+  `menuitemradio` options so the current one is the `aria-checked` one. Both
+  card renderers draw it through one helper (`statusMenuHTML`), so the two
+  surfaces cannot drift apart.
+  Picking a status writes `PATCH /api/v1/items/{id}` with `{status}` only —
+  the same endpoint the edit modal uses, so there is no second way to set a
+  status. The badge is left untouched until the server confirms, so a failed
+  write needs no revert and simply toasts the error.
+  The card is updated **in place**: the list is not reloaded and the card is
+  not removed, even when the new status no longer matches the active filter —
+  a card must not vanish from under the cursor that just clicked it. The
+  update also rewrites the card's `data-card-signature`, because the signature
+  covers the status and a stale one would make the next cross-tab poll treat
+  the card as changed and re-animate it.
+  The menu closes on a pick, on Escape (which returns focus to the badge), on
+  a click outside it, on a scroll, and whenever the card it belongs to is
+  redrawn or removed — an open menu must never outlive its card. Only one
+  menu is open at a time.
 - `/queue` is in the cross-tab refresh scope (`visibleScope` returns
   `{queue:true}`), so a queue change in another tab re-renders the page.
 - `htmx.min.js` — vendored minified htmx (loaded by `layout.html`).

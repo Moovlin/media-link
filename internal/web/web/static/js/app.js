@@ -8,6 +8,15 @@
   var BASE = MEDIA_LINK.UIBase || "";
   var META_FETCH = !!MEDIA_LINK.MetaFetch;
   var STATUS_OPTIONS = ["planned", "in_progress", "done", "archived"];
+  // Human labels for the quick-status menu. The badge itself still shows the
+  // raw slug (the card has always looked that way); only the menu options are
+  // spelled out.
+  var STATUS_LABELS = {
+    planned: "Planned",
+    in_progress: "In progress",
+    done: "Done",
+    archived: "Archived"
+  };
   // The Items page opens on planned items, and "Clear filters" returns there.
   // "All statuses" is a separate sentinel in the select (rather than the empty
   // value) so the client can tell "show everything" apart from "no filter
@@ -99,6 +108,11 @@
   // Items currently rendered (list cards or detail view), keyed by id. Used
   // by the delete dialog to name the item being removed.
   var itemsById = {};
+  // The badge whose status menu is currently open, or null. Only one menu may
+  // be open at a time; keeping the trigger rather than the menu lets every
+  // closer (Escape, outside click, scroll, a re-render) update the trigger's
+  // aria-expanded and focus it back when needed.
+  var openStatusMenu = null;
   var loadMoreCursor = null;
   // True while a page request is in flight. Guards against the scroll
   // observer firing a second request for the same page.
@@ -887,6 +901,57 @@
         var doneId = btn.getAttribute("data-inbox-done");
         if (doneId) { doneInbox(doneId); return; }
       });
+    // The quick status control appears on both main-list and inbox cards, so
+    // the same delegated handler is bound to both containers. Badge and
+    // option use their own attributes (not data-action / data-inbox-*), so
+    // they cannot collide with either container's existing controls.
+    ["items", "inbox-queue"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("click", handleStatusCardClick);
+    });
+    // Clicks outside the open menu close it. A click inside the menu or on its
+    // trigger was already handled by the container delegate above, and must
+    // not immediately close the menu it just opened.
+    document.addEventListener("click", function (e) {
+      if (!openStatusMenu) return;
+      var wrap = statusMenuWrap(openStatusMenu);
+      if (wrap && e.target && wrap.contains && wrap.contains(e.target)) return;
+      closeStatusMenu(false);
+    });
+    // Keyboard support for the status menu: Escape closes and returns focus to
+    // the badge; arrow keys move focus among the option buttons (so the CSS
+    // :focus-visible highlight does the work); Enter picks the focused option.
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && openStatusMenu) {
+        e.preventDefault();
+        // The menu owns this Escape: stop the other document-level Escape
+        // handlers (modal/filter closing) from also reacting to it.
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        closeStatusMenu(true);
+        return;
+      }
+      var trigger = e.target && e.target.closest ? e.target.closest("[data-status-menu]") : null;
+      if (trigger) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          if (openStatusMenu !== trigger) openStatusMenuFor(trigger);
+          else moveStatusFocus(statusMenuForTrigger(trigger), trigger, e.key === "ArrowDown" ? 1 : -1);
+        }
+        return;
+      }
+      var option = e.target && e.target.closest ? e.target.closest(".status-menu-item") : null;
+      if (option && openStatusMenu) {
+        var menu = option.closest(".status-menu");
+        if (e.key === "ArrowDown") { e.preventDefault(); moveStatusFocus(menu, option, 1); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); moveStatusFocus(menu, option, -1); return; }
+        if (e.key === "Enter") { e.preventDefault(); pickStatusOption(option); return; }
+      }
+    });
+    // Scrolling moves the card out from under the absolutely positioned menu,
+    // so close it rather than leaving it floating away from the badge. The
+    // capture phase catches scrolls in nested containers too, since scroll
+    // does not bubble.
+    window.addEventListener("scroll", function () { closeStatusMenu(false); }, true);
     // A result in the search list is picked by clicking it, tapping it, or
     // pressing Enter on the highlighted one. The handler is on the document
     // because the same search is used on the inbox cards, in the edit modal
@@ -1409,6 +1474,9 @@
       if (!res.ok) { toast("Failed to load items.", "error"); return; }
       var data = res.data || {};
       var items = Array.isArray(data.items) ? data.items : [];
+      // The list is about to be redrawn (or appended to); an open status menu
+      // belongs to a card node that may be replaced or moved, so close it.
+      closeStatusMenu(false);
       var html = "";
       if (!append) itemsById = {};
       items.forEach(function (item) {
@@ -1520,6 +1588,9 @@
   // The card node itself is kept, so the pulse animates on the card the user
   // was already looking at instead of a replacement appearing in its place.
   function updateCardBody(card, node) {
+    // The card body (which contains the status badge and its menu) is about
+    // to be swapped out, so close any menu still open inside it first.
+    closeOpenStatusMenuIn(card);
     var media = card.querySelector(".card-media");
     var newMedia = node.querySelector(".card-media");
     if (media && newMedia) media.replaceWith(newMedia);
@@ -1681,6 +1752,7 @@
   // out in place and the cards below it slide up into the gap.
   function exitCard(el, card) {
     if (!card || card.classList.contains("card-exit")) return;
+    closeOpenStatusMenuIn(card);
     card.classList.add("card-exit");
     card.__exitTimer = window.setTimeout(function () {
       card.__exitTimer = null;
@@ -1972,6 +2044,260 @@
     return ' href="' + esc(item.url) + '" target="_blank" rel="noopener"';
   }
 
+  // ---- quick status control ----
+  // The status badge on a card is also the trigger for a small menu of the
+  // four statuses. Both card renderers (main list and inbox) draw it through
+  // statusMenuHTML so the markup stays identical, and a single delegated
+  // handler plus the module-level openStatusMenu keep "only one open" and
+  // "close on outside click / Escape / scroll" in one place.
+  function statusMenuHTML(item) {
+    var status = item.status || "";
+    var label = "Status: " + status + ", change status";
+    var options = STATUS_OPTIONS.map(function (s) {
+      return '<button type="button" class="status-menu-item" role="menuitemradio" ' +
+        'data-status="' + esc(s) + '" aria-checked="' +
+        (s === status ? "true" : "false") + '">' + esc(STATUS_LABELS[s] || s) + "</button>";
+    }).join("");
+    return '<span class="status-menu-wrap">' +
+      '<button type="button" class="badge status-badge ' + esc(badgeClass(status)) + '" data-status-menu ' +
+      'aria-haspopup="true" aria-expanded="false" data-item-id="' + esc(item.id) + '" ' +
+      'aria-label="' + esc(label) + '">' + esc(status) + "</button>" +
+      '<div class="status-menu" role="menu" hidden>' + options + "</div>" +
+      "</span>";
+  }
+
+  // statusMenuWrap finds the .status-menu-wrap a trigger belongs to. closest()
+  // works on the live DOM; the parentNode fallback keeps it safe for a trigger
+  // whose card has just been detached by a redraw.
+  function statusMenuWrap(trigger) {
+    if (!trigger) return null;
+    if (trigger.closest) {
+      var found = trigger.closest(".status-menu-wrap");
+      if (found) return found;
+    }
+    var parent = trigger.parentNode;
+    return parent && parent.classList && parent.classList.contains("status-menu-wrap") ? parent : null;
+  }
+
+  function statusMenuForTrigger(trigger) {
+    var wrap = statusMenuWrap(trigger);
+    return wrap && wrap.querySelector ? wrap.querySelector(".status-menu") : null;
+  }
+
+  // closeStatusMenu hides the open menu and clears the reference. focusTrigger
+  // is used by Escape and by picking an option, so keyboard users land back on
+  // the badge instead of on a hidden button.
+  function closeStatusMenu(focusTrigger) {
+    var trigger = openStatusMenu;
+    if (!trigger) return;
+    openStatusMenu = null;
+    var menu = statusMenuForTrigger(trigger);
+    if (menu) menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (focusTrigger && trigger.focus && trigger.isConnected !== false) trigger.focus();
+  }
+
+  // openStatusMenuFor opens one card's menu, closing any other first. Focus
+  // moves onto the currently checked option so arrow keys and Enter work
+  // straight away, which is the expected menu-button keyboard pattern.
+  function openStatusMenuFor(trigger) {
+    if (!trigger) return;
+    closeStatusMenu(false);
+    var menu = statusMenuForTrigger(trigger);
+    if (!menu) return;
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    openStatusMenu = trigger;
+    var current = menu.querySelector('.status-menu-item[aria-checked="true"]');
+    var first = current || menu.querySelector(".status-menu-item");
+    if (first && first.focus) first.focus();
+  }
+
+  // moveStatusFocus moves focus between the menu's options (wrapping at the
+  // ends). When the starting element is the trigger, start from the checked
+  // option so ArrowDown from the badge lands predictably.
+  function moveStatusFocus(menu, fromEl, delta) {
+    if (!menu) return;
+    var options = Array.prototype.slice.call(menu.querySelectorAll(".status-menu-item"));
+    if (!options.length) return;
+    var idx = options.indexOf(fromEl);
+    if (idx === -1) {
+      var checked = menu.querySelector('.status-menu-item[aria-checked="true"]');
+      idx = checked ? options.indexOf(checked) : (delta > 0 ? -1 : options.length);
+    }
+    idx = (idx + delta + options.length) % options.length;
+    options[idx].focus();
+  }
+
+  // pickStatusOption handles one menu option: close the menu at once, skip the
+  // request when the status is already current, and otherwise PATCH it. The
+  // badge is deliberately left alone until the server confirms, so a failure
+  // needs no revert.
+  function pickStatusOption(option) {
+    if (!option) return;
+    var wrap = option.closest ? option.closest(".status-menu-wrap") : null;
+    var trigger = wrap ? wrap.querySelector("[data-status-menu]") : null;
+    if (!trigger) return;
+    var id = trigger.getAttribute("data-item-id");
+    var next = option.getAttribute("data-status");
+    var current = trigger.textContent.trim();
+    closeStatusMenu(true);
+    if (!id || !next || next === current) return;
+    API.patchItem(id, { status: next }).then(function (res) {
+      if (!res || !res.ok) { toast("Could not update status.", "error"); return; }
+      // The server returned the new change token; adopt it so the cross-tab
+      // poller does not reload the list for this tab's own write.
+      adoptMutationToken(res);
+      applyStatusInPlace(id, next, res.data);
+      toast("Status set to " + next + ".", "success");
+    }).catch(function () { toast("Network error.", "error"); });
+  }
+
+  // mergeStatusItem produces the post-PATCH item for the cache and the card
+  // signature. It starts from the cached/snapshot item and overlays the PATCH
+  // response so nothing the response omits is lost, while fields the server
+  // recomputes (notably updated_at, which it bumps on every write) take the
+  // server's values. That makes itemSignature match a fresh list render.
+  function mergeStatusItem(base, updated) {
+    var merged = base || {};
+    if (updated && typeof updated === "object") {
+      Object.keys(updated).forEach(function (key) {
+        if (updated[key] !== undefined) merged[key] = updated[key];
+      });
+    }
+    return merged;
+  }
+
+  // applyStatusInPlace updates the rendered card (and its cached item) without
+  // reloading the list: a status click happens under the cursor, so the card
+  // must stay where it is, even if it no longer matches the active filter.
+  // updated is the item the server returned in the PATCH body, when present.
+  function applyStatusInPlace(id, status, updated) {
+    var cached = itemsById[id];
+    var mainCard = findStatusCard(id);
+    // Use the cache when it exists; otherwise fall back to the card's own JSON
+    // snapshot so the signature can still be recomputed after a cache reset.
+    var base = cached;
+    if (!base && mainCard) {
+      var snapshot = mainCard.querySelector("[data-json]");
+      if (snapshot) {
+        try { base = JSON.parse(snapshot.getAttribute("data-json")); } catch (e) { base = null; }
+      }
+    }
+    var merged = mergeStatusItem(base, updated);
+    merged.status = status;
+    var haveItem = !!(base || (updated && typeof updated === "object"));
+    if (haveItem && (cached || mainCard)) itemsById[id] = merged;
+    if (mainCard) {
+      applyStatusToCard(mainCard, status);
+      // itemSignature includes status and updated_at. If the signature
+      // attribute were left stale, a later cross-tab poll would think the
+      // card changed and re-animate it, so refresh it from the updated item.
+      if (haveItem) mainCard.setAttribute("data-card-signature", itemSignature(merged));
+    }
+    // The inbox has its own queue cache and card shape. Update both when
+    // present so the shared helper works on either page.
+    var inboxItem = inboxItemById(id);
+    if (inboxItem) inboxItem.status = status;
+    var inboxCard = findInboxCard(id);
+    if (inboxCard) applyStatusToCard(inboxCard, status);
+  }
+
+  // applyStatusToCard swaps the badge and menu state on an already-rendered
+  // card. It only touches the status bits; the class list keeps badge and
+  // status-badge, and the status colour is replaced rather than stacked.
+  function applyStatusToCard(card, status) {
+    if (!card) return;
+    var badge = card.querySelector("[data-status-menu]");
+    if (badge) {
+      STATUS_OPTIONS.forEach(function (option) { badge.classList.remove(option); });
+      badge.classList.remove("other");
+      badge.classList.add(badgeClass(status));
+      badge.textContent = status;
+      badge.setAttribute("aria-label", "Status: " + status + ", change status");
+    }
+    var menu = card.querySelector(".status-menu");
+    if (menu) {
+      Array.prototype.forEach.call(menu.querySelectorAll(".status-menu-item"), function (option) {
+        option.setAttribute("aria-checked",
+          option.getAttribute("data-status") === status ? "true" : "false");
+      });
+    }
+    // The Edit/Fetch buttons carry a JSON snapshot of the item for opening
+    // their modal/action. Refresh it too, or clicking Edit would show the old
+    // status and saving could write it back over this change.
+    Array.prototype.forEach.call(card.querySelectorAll("[data-json]"), function (el) {
+      try {
+        var data = JSON.parse(el.getAttribute("data-json"));
+        if (data && data.id) {
+          data.status = status;
+          el.setAttribute("data-json", JSON.stringify(data));
+        }
+      } catch (e) { /* leave a malformed snapshot alone */ }
+    });
+  }
+
+  // findStatusCard locates a main-list card by its stable data-card-id
+  // attribute. findCard cannot be reused here: it matches the first
+  // [data-action="edit"] button inside the card, and on an item without a URL
+  // that is the title button, which carries data-json but no data-id, so the
+  // comparison fails for every book/movie/TV card. findCard's existing
+  // behaviour is left alone; the status control just needs a lookup that works
+  // for both card shapes.
+  function findStatusCard(id) {
+    var items = document.getElementById("items");
+    if (!items) return null;
+    var cards = items.querySelectorAll(".item-card");
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute("data-card-id") === id) return cards[i];
+    }
+    return null;
+  }
+
+  // findInboxCard locates an inbox card by its item id, mirroring findCard for
+  // the main list. Inbox cards carry data-inbox-id rather than data-card-id.
+  function findInboxCard(id) {
+    var queue = document.getElementById("inbox-queue");
+    if (!queue) return null;
+    var cards = queue.querySelectorAll(".inbox-card");
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute("data-inbox-id") === id) return cards[i];
+    }
+    return null;
+  }
+
+  // inboxItemById returns the inbox queue's cached item, if it is still there.
+  function inboxItemById(id) {
+    for (var i = 0; i < inboxQueue.length; i++) {
+      if (inboxQueue[i] && inboxQueue[i].id === id) return inboxQueue[i];
+    }
+    return null;
+  }
+
+  // closeOpenStatusMenuIn closes the menu when the card it belongs to is about
+  // to have its body swapped or be removed. Without this the module-level
+  // reference would point at a detached trigger.
+  function closeOpenStatusMenuIn(card) {
+    if (!openStatusMenu || !card) return;
+    if (card === openStatusMenu || (card.contains && card.contains(openStatusMenu))) {
+      closeStatusMenu(false);
+    }
+  }
+
+  // handleStatusCardClick is the delegated click handler for both card
+  // containers: the badge toggles its menu, and an option picks a status.
+  function handleStatusCardClick(e) {
+    var trigger = e.target && e.target.closest ? e.target.closest("[data-status-menu]") : null;
+    if (trigger) {
+      e.preventDefault();
+      if (openStatusMenu === trigger) closeStatusMenu(false);
+      else openStatusMenuFor(trigger);
+      return;
+    }
+    var option = e.target && e.target.closest ? e.target.closest(".status-menu-item") : null;
+    if (option) pickStatusOption(option);
+  }
+
   function renderCard(item) {
     // The API returns tags as names; tag_ids are only for the editor. Using
     // tag_ids here would render raw UUIDs when the tags list isn't loaded.
@@ -1995,7 +2321,7 @@
     var parts = [
       title,
       '<div class="meta"><div class="row">' +
-      '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
+      statusMenuHTML(item) +
       // A queued item is marked before anyone clicks, so the card shows the
       // same state the Queue button below settles into.
       (item.queued ? '<span class="badge queued">Queued</span>' : '') +
@@ -3931,6 +4257,9 @@
           (inboxDone.length === 1 ? "" : "s") + " triaged.</p>"
         : '<p class="empty">Nothing in the inbox. Nice.</p>';
     }
+    // The queue is rebuilt wholesale, so any open status menu is about to be
+    // detached with its card; clear the tracking reference first.
+    closeStatusMenu(false);
     el.innerHTML = html;
     initThumbnails();
     mountInboxTagPickers();
@@ -3965,7 +4294,7 @@
       '<div class="card-body">' +
       title +
       '<div class="meta"><div class="row">' +
-      '<span class="badge ' + esc(badgeClass(item.status)) + '">' + esc(item.status) + '</span>' +
+      statusMenuHTML(item) +
       '<time class="muted" datetime="' + esc(item.created_at) + '" title="' + esc(item.created_at) + '">' + esc(humanTime(item.created_at)) + '</time>' +
       "</div></div>" +
       '<div class="inbox-tags">' +

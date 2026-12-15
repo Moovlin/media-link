@@ -17,6 +17,16 @@ feature-gated behind `@supports`. Keep new styles token-based and consistent wit
 the `.btn`, `.badge`, `.chip`, `.modal-overlay` and `.toast` classes used by the
 templates and `app.js`.
 
+The `/* ---- status menu ---- */` section styles the quick status control: the
+status badge on a card is a `<button>` that opens a menu of the four statuses.
+`.status-badge` keeps the `.badge` look and the per-status colour classes and
+adds only the button resets and an interactive affordance; `.status-menu` is
+the absolutely positioned popover (raised `--surface`, `--shadow`, matching
+`.toast` and `.tag-search-list`), and `.status-menu-item` is one option per
+status. The menu is hidden with the `hidden` attribute, so the section carries
+an explicit `.status-menu[hidden] { display: none; }` — without it the popover
+could never be hidden.
+
 Sections are introduced by a `/* ---- name ---- */` comment. The
 `.tag-suggestions` block styles the dimmed suggestion chips the tag picker
 sits above: they reuse `.chip` but override the background, border and colour so

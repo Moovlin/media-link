@@ -889,6 +889,96 @@ select[multiple] {
   color: var(--border);
 }
 
+/* ---- status menu ---- */
+/* The status badge doubles as the trigger for a small menu that changes it.
+   It keeps the .badge look and per-status colour classes, adding only the
+   button resets and an interactive affordance. */
+.status-menu-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.status-badge {
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: filter var(--t-fast) var(--ease-out),
+    transform var(--t-fast) var(--ease-out);
+}
+
+/* Guarded like the chips and dropdown options: on a touch screen :hover
+   sticks after a tap, leaving the badge looking pressed when it is not. */
+@media (hover: hover) {
+  .status-badge:hover {
+    filter: brightness(1.25);
+  }
+}
+
+.status-badge:active {
+  filter: brightness(0.9);
+  transform: translateY(1px);
+}
+
+.status-badge:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* The popover sits under the badge. It matches .toast and .tag-search-list
+   (raised --surface, --shadow) rather than the darker --surface-2 cards. */
+.status-menu {
+  position: absolute;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  z-index: 10;
+  min-width: 9rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+
+.status-menu[hidden] {
+  display: none;
+}
+
+.status-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.35rem 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .status-menu-item:hover {
+    background: rgba(217, 119, 6, 0.15);
+  }
+}
+
+.status-menu-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  background: var(--surface-2);
+}
+
 /* ----------------------- cards / lists ------------------ */
 .list-section {
   border-top: 1px solid var(--border);
