@@ -4,6 +4,10 @@
 #
 # For each file we touch, we compare the tool's Go selection against the set
 # of test-bearing packages that (transitively) depend on the file's package.
+#
+# A second stage checks the JS side: every source file a test reads off disk
+# must be discoverable by the dependency inference, or the test that reads it
+# will not be selected when the file changes.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 2
@@ -121,4 +125,65 @@ PY
 done
 
 rm -rf "$TMP"
-exit $fail
+
+# ---- stage two: JS dependency coverage ---------------------------------
+#
+# Every source file a test reads must be found by the inference. A file
+# that is read but not inferred is a test that will not be selected when
+# that file changes.
+echo
+echo "JS dependency coverage:"
+
+node --input-type=module -e '
+import fs from "node:fs";
+import path from "node:path";
+import { inferJsDeps, listJsTestsInPackageJson, jsSourceCandidates }
+  from "./scripts/affected/deps.mjs";
+
+const root = process.cwd();
+const candidates = jsSourceCandidates(root);
+const tests = listJsTestsInPackageJson(root);
+
+// Walk the whole source tree, not just the directories the tool knows
+// about, so this check is independent of the tool'"'"'s own candidate list.
+function walk(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true, recursive: true })) {
+    if (e.isFile()) out.push(path.relative(root, path.join(e.parentPath ?? e.path, e.name)));
+  }
+  return out;
+}
+const allSources = walk(path.join(root, "internal")).map((p) => p.split(path.sep).join("/"));
+
+let problems = 0;
+for (const test of tests) {
+  const text = fs.readFileSync(path.join(root, test), "utf8");
+  if (!text.includes("readFileSync")) continue;
+
+  const inferred = inferJsDeps(root, test, candidates);
+  const known = new Set([...inferred.files, ...inferred.templates]);
+
+  for (const candidate of allSources) {
+    if (!/\.(js|css|html)$/.test(candidate)) continue;
+    const base = candidate.slice(candidate.lastIndexOf("/") + 1);
+    const flat = candidate.replace(/\//g, "");
+    const parent = candidate.split("/").at(-2);
+    const mentions =
+      text.includes(candidate) ||
+      text.includes(flat) ||
+      (text.includes(base) && text.includes(parent));
+    if (mentions && !known.has(candidate)) {
+      console.log(`  MISS  ${test} reads ${candidate} but inference did not find it`);
+      problems += 1;
+    }
+  }
+}
+
+console.log(problems === 0
+  ? "  OK    every file a test reads is covered by inference"
+  : `  ${problems} problem(s)`);
+process.exit(problems === 0 ? 0 : 1);
+'
+js_status=$?
+
+exit $(( fail || js_status ))
