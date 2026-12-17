@@ -500,19 +500,24 @@ function findUnmapped(changedFiles, go, js, graph, status) {
   // selection itself.
   const goCoveredBy = go.causedBy;
 
-  // A package that has no test files cannot cover anything: selecting it
-  // runs no test. Only the packages that actually have tests count, so a
-  // change to cmd/medialink/main.go -- which nothing imports and which has
-  // no tests of its own -- is reported rather than quietly credited.
-  const testBearing = new Set(
-    [...goCoveredBy.values()].flatMap((pkgs) =>
-      [...pkgs].filter((pkg) => graph.hasTests.has(pkg))
+  // A package that has no test files cannot cover anything on its own:
+  // selecting it runs no test. What matters is whether the change
+  // reached a package that DOES have tests -- either directly, or through
+  // the dependent closure.
+  //
+  // So coverage is decided against the packages that actually ran, not
+  // against the packages that were merely named.
+  const packagesThatRan = new Set(
+    toTestPatterns(packagesWithTests(graph, go.affected)).map(
+      (pattern) => pattern.replace(/^\.\//, "")
     )
   );
-  const coveredPackages = (file) => {
+  const ranFor = (file) => {
     const caused = goCoveredBy.get(file);
     if (!caused) return false;
-    for (const pkg of caused) {
+    // The caused package itself, plus everything that depends on it.
+    const closure = affectedPackages(graph, caused);
+    for (const pkg of closure) {
       if (graph.hasTests.has(pkg)) return true;
     }
     return false;
@@ -548,7 +553,7 @@ function findUnmapped(changedFiles, go, js, graph, status) {
       }
       // Selecting a package that has no tests runs no test, so it covers
       // nothing. A change to such a package is reported instead.
-      if (covered && !coveredPackages(file)) {
+      if (covered && !ranFor(file)) {
         covered = false;
       }
     } else if (kind === "js-test") {
