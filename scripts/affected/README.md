@@ -125,8 +125,11 @@ add it there too — the tool warns about a test that is in the `test:js` script
 but missing from the manifest, and the unit test
 `the repository manifest covers every JS test file` fails.
 
-The manifest is validated on every run: a reference to a deleted test file or
-a missing path is a hard error (exit `2`), not a silent no-op.
+The manifest is validated on every run. A reference to a deleted *test file*
+is a hard error (exit `2`) — it points at something that will never run. A
+reference to a missing *dependency path* is a warning: the dependency may have
+been legitimately deleted, and the stale entry should be cleaned up, but that
+is not a reason to refuse to run the tests.
 
 ## The tool's own tests
 

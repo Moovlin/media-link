@@ -45,7 +45,8 @@ exit codes.
   adding it there; the tool warns when a test in the `test:js` script is
   missing from the manifest, and a unit test enforces it.
 - The manifest is validated on every run — a reference to a deleted test file
-  or a missing path is a hard error.
+  is a hard error; a reference to a missing dependency path is a warning
+  listing the stale entry (a deleted handler is a normal refactor).
 - Keep the tool dependency-free: the project has exactly one dev dependency
   (`jsdom`) and the tool must work without `npm install`.
 
