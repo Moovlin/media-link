@@ -89,12 +89,28 @@ Some changes cannot be narrowed down, so they escalate:
 | `.gitignore` | every Go package and every JS test |
 | A changed `*_test.go` | that file's package |
 | A changed `*.test.js` | that test |
+| A changed file under `scripts/affected/` | the selector's own unit tests |
 
 The selector's own source (`scripts/affected-tests.mjs`, `scripts/affected/`)
-is deliberately *not* escalated: it is not part of the application's test
-surface, and escalating on every edit to the tool would make the tool
-useless while you are working on it. Those files are listed separately in
-the output instead, so they stay visible.
+is deliberately *not* escalated to the application's tests: it is not part of
+the application's test surface, and escalating on every edit to the tool
+would make the tool useless while you are working on it. Those files are
+listed separately in the output, and they do select the selector's own unit
+tests — so a regression in the tool cannot ship green under the tool's own
+governance.
+
+## What counts as covered
+
+A changed file is covered when some selection was made *because of that
+file* — not merely because something else happened to be selected. A few
+consequences worth knowing:
+
+- A package with no test files cannot cover anything. A change to
+  `cmd/medialink/main.go` runs no test, so it is reported as unmapped.
+- A file that escalates the suite (the `Makefile`, `.gitignore`) *is*
+  covered: the whole suite ran because of it.
+- A file the `//go:embed` pattern excludes (a `_`-prefixed file, say) is
+  not credited to the embedder, because its bytes reach no test binary.
 
 ## Output
 
