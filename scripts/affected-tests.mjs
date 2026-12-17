@@ -25,7 +25,7 @@ import { detectChanges } from "./affected/changes.mjs";
 import {
   buildPackageGraph,
   ownerPackage,
-  embedOwnerPackage,
+  embedOwnerPackages,
   affectedPackages,
   packagesWithTests,
   toTestPatterns,
@@ -254,8 +254,9 @@ function selectGoPackages(graph, manifest, changedFiles) {
     if (!file.endsWith(".go")) {
       // A go:embed asset is invisible to the import graph, but the
       // embedding package's test binary links the new bytes.
-      const embedder = embedOwnerPackage(graph, file);
-      if (embedder) note(embedder, `embedded asset changed: ${file}`);
+      for (const embedder of embedOwnerPackages(graph, file)) {
+        note(embedder, `embedded asset changed: ${file}`);
+      }
       continue;
     }
 
@@ -338,7 +339,7 @@ function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
       // for it, or when the file is embedded into a Go package whose tests
       // were selected.
       covered = jsSelected.selected.length > 0;
-      if (!covered && embedOwnerPackage(graph, file)) {
+      if (!covered && embedOwnerPackages(graph, file).length > 0) {
         covered = goSelected > 0;
       }
     }

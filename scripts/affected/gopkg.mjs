@@ -83,15 +83,17 @@ export function buildPackageGraph(repoRoot) {
     // migration changes no .go file, yet the embedding package's test binary
     // links the new bytes. `go list` reports the embedded files, so we map
     // each one back to its owning package.
+    //
+    // A file could in principle be embedded by more than one package, so the
+    // map holds a set rather than a single owner.
     const embeds = pkg.EmbedFiles || [];
     if (embeds.length > 0) {
       embeddedOf.set(pkg.ImportPath, embeds);
-      const dir = dirOf.get(pkg.ImportPath);
       for (const file of embeds) {
         const abs = path.join(pkg.Dir, file);
         const rel = path.relative(repoRoot, abs).split(path.sep).join("/");
-        embedOwner.set(rel, pkg.ImportPath);
-        void dir;
+        if (!embedOwner.has(rel)) embedOwner.set(rel, new Set());
+        embedOwner.get(rel).add(pkg.ImportPath);
       }
     }
   }
@@ -173,15 +175,17 @@ export function ownerPackage(graph, relPath) {
 }
 
 /**
- * The package that embeds a given file, if any.
+ * The package(s) that embed a given file, if any.
  *
  * This is the `go:embed` half of the dependency story: `internal/web` embeds
  * `web/` (the JS, the CSS and the templates) and `migrations` embeds the SQL.
  * A change to an embedded asset changes the bytes of the embedding package's
  * test binary even though no import changed.
+ *
+ * Returns a list because more than one package could embed the same file.
  */
-export function embedOwnerPackage(graph, relPath) {
-  return graph.embedOwner.get(relPath) ?? null;
+export function embedOwnerPackages(graph, relPath) {
+  return [...(graph.embedOwner.get(relPath) ?? [])];
 }
 
 /**
