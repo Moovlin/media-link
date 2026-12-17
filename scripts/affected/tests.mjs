@@ -105,29 +105,33 @@ test("loadManifest rejects malformed JSON loudly", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("validateManifest reports a missing test file", () => {
+test("validateManifest reports a missing test file as an error", () => {
   const dir = makeRepo({});
   const manifest = {
     jsTests: { "tests/gone.test.js": { dependsOn: [] } },
     goPackages: {},
     extraGoPackages: {},
   };
-  const problems = validateManifest(dir, manifest);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /missing test file/);
+  const { errors, warnings } = validateManifest(dir, manifest);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /missing test file/);
+  assert.equal(warnings.length, 0);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("validateManifest reports a missing dependency path", () => {
+test("validateManifest reports a missing dependency path as a warning", () => {
   const dir = makeRepo({ "tests/ok.test.js": "" });
   const manifest = {
     jsTests: { "tests/ok.test.js": { dependsOn: ["internal/nope.go"] } },
     goPackages: {},
     extraGoPackages: {},
   };
-  const problems = validateManifest(dir, manifest);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /missing path/);
+  const { errors, warnings } = validateManifest(dir, manifest);
+  // A deleted dependency is a stale manifest entry, not a reason to refuse
+  // to run: the file may have been legitimately removed.
+  assert.equal(errors.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /missing path/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -145,7 +149,9 @@ test("validateManifest accepts a healthy manifest", () => {
     goPackages: {},
     extraGoPackages: {},
   };
-  assert.deepEqual(validateManifest(dir, manifest), []);
+  const { errors, warnings } = validateManifest(dir, manifest);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(warnings, []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -156,7 +162,9 @@ test("validateManifest ignores glob patterns as paths", () => {
     goPackages: {},
     extraGoPackages: {},
   };
-  assert.deepEqual(validateManifest(dir, manifest), []);
+  const { errors, warnings } = validateManifest(dir, manifest);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(warnings, []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -239,8 +247,9 @@ test("the repository manifest validates", () => {
     ".."
   );
   const manifest = loadManifest(repoRoot);
-  const problems = validateManifest(repoRoot, manifest);
-  assert.deepEqual(problems, [], problems.join("; "));
+  const { errors, warnings } = validateManifest(repoRoot, manifest);
+  assert.deepEqual(errors, [], errors.join("; "));
+  assert.deepEqual(warnings, [], warnings.join("; "));
 });
 
 // ---- the real manifest covers every test that exists ------------------

@@ -150,22 +150,32 @@ export function loadManifest(repoRoot) {
  * Validate the manifest against the working tree.
  *
  * Catches the two ways a manifest rots: a test file that was renamed or
- * deleted, and a dependency path that does not exist. Returns a list of
- * human-readable problems (empty when the manifest is healthy).
+ * deleted, and a dependency path that does not exist.
+ *
+ * A missing *test file* is a hard error: the manifest points at something
+ * that will never run.
+ *
+ * A missing *dependency path* is only a warning. The dependency may have
+ * been legitimately deleted — a handler that was removed, say — and the
+ * manifest entry should be cleaned up, but that is not a reason to refuse
+ * to run the tests.
+ *
+ * @returns {{ errors: string[], warnings: string[] }}
  */
 export function validateManifest(repoRoot, manifest) {
-  const problems = [];
+  const errors = [];
+  const warnings = [];
 
   for (const [testFile, spec] of Object.entries(manifest.jsTests)) {
     const abs = path.join(repoRoot, testFile);
     if (!fs.existsSync(abs)) {
-      problems.push(`manifest references missing test file: ${testFile}`);
+      errors.push(`manifest references missing test file: ${testFile}`);
     }
     for (const dep of spec.dependsOn ?? []) {
       // Patterns may contain glob metacharacters; only check literal paths.
       if (/[*?{}]/.test(dep)) continue;
       if (!fs.existsSync(path.join(repoRoot, dep))) {
-        problems.push(
+        warnings.push(
           `manifest: ${testFile} depends on missing path: ${dep}`
         );
       }
@@ -176,10 +186,10 @@ export function validateManifest(repoRoot, manifest) {
     for (const dep of Object.values(manifest.goPackages[pkg] ?? {})) {
       if (typeof dep !== "string") continue;
       if (!fs.existsSync(path.join(repoRoot, dep))) {
-        problems.push(`manifest: goPackages.${pkg} depends on missing path: ${dep}`);
+        warnings.push(`manifest: goPackages.${pkg} depends on missing path: ${dep}`);
       }
     }
   }
 
-  return problems;
+  return { errors, warnings };
 }

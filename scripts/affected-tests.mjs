@@ -431,11 +431,18 @@ async function main() {
   }
 
   const manifest = loadManifest(repoRoot);
-  const manifestProblems = validateManifest(repoRoot, manifest);
-  if (manifestProblems.length > 0) {
+  const { errors: manifestErrors, warnings: manifestWarnings } =
+    validateManifest(repoRoot, manifest);
+  if (manifestErrors.length > 0) {
     console.error(`${C.red}[affected-tests]${C.reset} manifest problems:`);
-    for (const p of manifestProblems) console.error(`  - ${p}`);
+    for (const p of manifestErrors) console.error(`  - ${p}`);
     return 2;
+  }
+  if (manifestWarnings.length > 0) {
+    console.log(
+      `${C.yellow}[affected-tests]${C.reset} ${manifestWarnings.length} manifest warning(s) — stale entries to clean up:`
+    );
+    for (const p of manifestWarnings) console.log(`  ${p}`);
   }
 
   if (changed.files.length === 0) {
