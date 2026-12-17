@@ -3,7 +3,7 @@ BINARY := bin/medialink
 VERSION ?= dev
 LDFLAGS := -X github.com/media-link/media-link/internal/api.Version=$(VERSION)
 
-.PHONY: build test test-affected test-affected-dry test-affected-all test-js vet fmt tidy run migrate token docker-build docker-up docker-down docker-watch docker-dev-down clean
+.PHONY: build test test-affected test-affected-dry test-affected-all test-affected-unit test-js vet fmt tidy run migrate token docker-build docker-up docker-down docker-watch docker-dev-down clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/medialink
@@ -23,6 +23,12 @@ test-affected-dry:
 # The full suite. The affected-tests tool never runs this on its own.
 test-affected-all:
 	node scripts/affected-tests.mjs --all
+
+# The selector's own tests, and the audit of its selection.
+test-affected-unit:
+	node scripts/affected/tests.mjs
+	node scripts/affected/changes.test.mjs
+	bash scripts/affected/audit.sh
 
 test-js:
 	npm run test:js

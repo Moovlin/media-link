@@ -32,14 +32,52 @@ FILES=(
 )
 
 fail=0
+
+# The audit must measure ONE file's effect. Any other pending change (a
+# Makefile edit, an escalated shared-infra file) would leak into the
+# measurement and make every package look selected.
+#
+# So the measurement is taken against a snapshot of the tree WITHOUT the
+# pending changes: a temporary commit on a throwaway ref. The touched file
+# is then appended on top of that snapshot, and the tool is asked what it
+# selects relative to the snapshot. The user's branch and working tree are
+# left exactly as they were.
+SNAP_REF="refs/audit/affected-tests-snapshot"
+
+cleanup() {
+  git update-ref -d "$SNAP_REF" 2>/dev/null || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+# Snapshot the current working tree (tracked + untracked, minus ignored).
+# The index is filled from the working tree, a tree object is written from
+# it, and a commit is made on top of HEAD. The index is then restored so
+# the user's staging state is untouched.
+INDEX_TREE_BEFORE=$(git write-tree 2>/dev/null || true)
+git add -A -- . >/dev/null 2>&1
+SNAP_TREE=$(git write-tree 2>/dev/null || true)
+SNAP_COMMIT=$(git commit-tree "$SNAP_TREE" -p HEAD -m "audit snapshot" 2>/dev/null || true)
+# Restore the index exactly as it was.
+if [ -n "$INDEX_TREE_BEFORE" ]; then
+  git read-tree "$INDEX_TREE_BEFORE" 2>/dev/null || true
+else
+  git reset --mixed HEAD >/dev/null 2>&1
+fi
+if [ -z "$SNAP_COMMIT" ]; then
+  echo "could not create an audit snapshot; skipping"
+  exit 2
+fi
+git update-ref "$SNAP_REF" "$SNAP_COMMIT"
+
 for f in "${FILES[@]}"; do
   [ -f "$f" ] || { echo "SKIP  $f (missing)"; continue; }
 
   cp "$f" "$TMP/backup"
   printf '\n// affected-audit marker\n' >> "$f"
 
-  # Strip ANSI colour codes, then take the package list.
-  sel=$(node scripts/affected-tests.mjs --dry-run 2>/dev/null \
+  # Compare against the snapshot: only this file's change is visible.
+  sel=$(node scripts/affected-tests.mjs --dry-run --base="$SNAP_COMMIT" 2>/dev/null \
         | sed 's/\x1b\[[0-9;]*m//g' \
         | grep -a "^Go packages" \
         | sed 's/^Go packages *//')
