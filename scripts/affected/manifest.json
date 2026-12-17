@@ -178,23 +178,13 @@
       ]
     }
   },
-  "goPackages": {
-    "internal/store": {
-      "dependsOn": ["migrations"]
-    },
-    "internal/store/sqlstore": {
-      "dependsOn": ["migrations"]
-    },
-    "internal/web": {
-      "dependsOn": [
-        "internal/web/web/templates",
-        "internal/web/web/static"
-      ]
-    }
-  },
   "extraGoPackages": {
     "internal/api": ["migrations/**"],
     "internal/store": ["migrations/**"],
-    "internal/store/sqlstore": ["migrations/**"]
+    "internal/store/sqlstore": ["migrations/**"],
+    "internal/web": [
+      "internal/web/web/templates/**",
+      "internal/web/web/static/**"
+    ]
   }
 }

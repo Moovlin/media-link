@@ -107,19 +107,15 @@ export function matchesAny(matchers, relPath) {
  *       "dependsOn": ["internal/web/web/static/js/app.js"]
  *     }
  *   },
- *   "goPackages": {
- *     "internal/store": {
- *       "dependsOn": ["migrations"]
- *     }
- *   },
  *   "extraGoPackages": {
- *     "internal/api/handlers": ["internal/api/dto"]
+ *     "internal/api": ["migrations/**"]
  *   }
  * }
  *
- * `jsTests` maps a test file to the source files it depends on. `goPackages`
- * adds *extra* package-level edges the Go import graph does not capture (a
- * package reading another package's files at runtime, e.g. migrations).
+ * `jsTests` maps a test file to the source files it depends on.
+ * `extraGoPackages` maps a package (named by its repo-relative directory) to
+ * the changed paths that should select it, for edges the Go import graph
+ * cannot express.
  */
 export function loadManifest(repoRoot) {
   const manifestPath = path.join(repoRoot, "scripts", "affected", "manifest.json");
@@ -141,7 +137,6 @@ export function loadManifest(repoRoot) {
   return {
     version: raw.version ?? 1,
     jsTests: raw.jsTests ?? {},
-    goPackages: raw.goPackages ?? {},
     extraGoPackages: raw.extraGoPackages ?? {},
   };
 }
@@ -178,15 +173,6 @@ export function validateManifest(repoRoot, manifest) {
         warnings.push(
           `manifest: ${testFile} depends on missing path: ${dep}`
         );
-      }
-    }
-  }
-
-  for (const pkg of Object.keys(manifest.goPackages)) {
-    for (const dep of Object.values(manifest.goPackages[pkg] ?? {})) {
-      if (typeof dep !== "string") continue;
-      if (!fs.existsSync(path.join(repoRoot, dep))) {
-        warnings.push(`manifest: goPackages.${pkg} depends on missing path: ${dep}`);
       }
     }
   }

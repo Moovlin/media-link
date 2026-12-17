@@ -52,6 +52,16 @@ export function detectChanges(repoRoot, base = "HEAD") {
   const status = new Map();
   const opts = { cwd: repoRoot };
 
+  // Hard requirement: this must be a git working tree. Without this check a
+  // failure anywhere below degrades to "no changes", which is a green run
+  // that tested nothing.
+  const gitDir = git(["rev-parse", "--git-dir"], { allowFail: true, ...opts });
+  if (!gitDir) {
+    throw new Error(
+      `not a git working tree: ${repoRoot} (git rev-parse --git-dir failed)`
+    );
+  }
+
   // An unborn HEAD (a fresh repo with no commits) has nothing to diff
   // against; every tracked file is "changed". `git diff HEAD` fails there,
   // so fall back to listing the index.
@@ -74,12 +84,11 @@ export function detectChanges(repoRoot, base = "HEAD") {
 
   // Tracked modifications, additions, deletions and renames. --name-status
   // gives us the code per path; renames come as "R100<old>\t<new>".
+  // This one must not be allowed to fail silently: a diff that cannot be
+  // computed is an error, not an empty change set.
   const nameStatus = unborn
     ? ""
-    : git(["diff", "--name-status", "-z", base], {
-        allowFail: true,
-        ...opts,
-      });
+    : git(["diff", "--name-status", "-z", base], { ...opts });
   if (nameStatus) {
     // With -z the stream is a sequence of NUL-separated fields:
     //   status \0 path \0 [status \0 path \0 ...]
@@ -105,10 +114,9 @@ export function detectChanges(repoRoot, base = "HEAD") {
 
   // Untracked (but not ignored) files. --others --exclude-standard already
   // respects .gitignore; the check-ignore sweep below is belt-and-braces.
-  const untracked = git(
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    { allowFail: true, ...opts }
-  );
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], {
+    ...opts,
+  });
   if (untracked) {
     for (const filePath of untracked.split("\0")) {
       if (filePath && !status.has(filePath)) status.set(filePath, "?");
@@ -118,7 +126,7 @@ export function detectChanges(repoRoot, base = "HEAD") {
   // An unborn HEAD means there is no baseline: everything in the index is
   // new. Treat the whole tree as changed.
   if (unborn) {
-    const tracked = git(["ls-files", "-z"], { allowFail: true, ...opts });
+    const tracked = git(["ls-files", "-z"], { ...opts });
     if (tracked) {
       for (const filePath of tracked.split("\0")) {
         if (filePath && !status.has(filePath)) status.set(filePath, "A");

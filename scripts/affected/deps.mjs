@@ -14,31 +14,42 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * Source files the JS test suite is known to load at runtime. A test that
- * mentions any of these paths depends on it.
+ * Directories the JS test suite loads its subjects from.
+ *
+ * These are walked at runtime rather than listed file by file: a hardcoded
+ * list goes stale the moment a new script is added, and a stale list means
+ * a new source file is invisible to inference -- the test that reads it
+ * would not be selected when it changes.
  */
-const JS_SOURCE_CANDIDATES = [
-  "internal/web/web/static/js/app.js",
-  "internal/web/web/static/js/api.js",
-  "internal/web/web/static/js/htmx.min.js",
-  "internal/web/web/static/css/app.css",
+const JS_SOURCE_DIRS = [
+  "internal/web/web/static/js",
+  "internal/web/web/static/css",
+  "internal/web/web/templates",
 ];
 
 /**
- * Templates the JS suite might load. Currently none do, but the list keeps
- * the detection honest if one starts to.
+ * Every file under the source directories, as repo-relative paths.
+ *
+ * @param {string} repoRoot
+ * @returns {string[]}
  */
-const TEMPLATE_CANDIDATES = [
-  "internal/web/web/templates/layout.html",
-  "internal/web/web/templates/index.html",
-  "internal/web/web/templates/inbox.html",
-  "internal/web/web/templates/item.html",
-  "internal/web/web/templates/queue.html",
-  "internal/web/web/templates/feeds.html",
-  "internal/web/web/templates/stats.html",
-  "internal/web/web/templates/tags.html",
-  "internal/web/web/templates/session.html",
-];
+export function jsSourceCandidates(repoRoot) {
+  const out = [];
+
+  for (const dir of JS_SOURCE_DIRS) {
+    const abs = path.join(repoRoot, dir);
+    if (!fs.existsSync(abs)) continue;
+
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true, recursive: true })) {
+      if (!entry.isFile()) continue;
+      const full = path.join(entry.parentPath ?? entry.path, entry.name);
+      const rel = path.relative(repoRoot, full).split(path.sep).join("/");
+      out.push(rel);
+    }
+  }
+
+  return out.sort();
+}
 
 /**
  * Infer the source files a JS test depends on, by scanning its text for
@@ -58,7 +69,7 @@ const TEMPLATE_CANDIDATES = [
  * @param {string} testRelPath repo-relative path of the test file
  * @returns {{ files: string[], templates: string[] }}
  */
-export function inferJsDeps(repoRoot, testRelPath) {
+export function inferJsDeps(repoRoot, testRelPath, candidates) {
   const abs = path.join(repoRoot, testRelPath);
   let text;
   try {
@@ -70,11 +81,14 @@ export function inferJsDeps(repoRoot, testRelPath) {
   const files = [];
   const templates = [];
 
-  for (const candidate of JS_SOURCE_CANDIDATES) {
-    if (mentionsPath(text, candidate)) files.push(candidate);
-  }
-  for (const candidate of TEMPLATE_CANDIDATES) {
-    if (mentionsPath(text, candidate)) templates.push(candidate);
+  const all = candidates ?? jsSourceCandidates(repoRoot);
+  for (const candidate of all) {
+    if (!mentionsPath(text, candidate)) continue;
+    if (candidate.endsWith(".html")) {
+      templates.push(candidate);
+    } else {
+      files.push(candidate);
+    }
   }
 
   return { files, templates };

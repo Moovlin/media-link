@@ -47,6 +47,7 @@ export function buildPackageGraph(repoRoot) {
   const dependents = new Map();
   const embeddedOf = new Map();
   const embedOwner = new Map();
+  const embedRoots = new Map();
   const hasTests = new Set();
 
   // `go list -json` emits a stream of concatenated JSON objects.
@@ -65,6 +66,24 @@ export function buildPackageGraph(repoRoot) {
       if (!dep.startsWith(MODULE_PATH)) continue;
       // Skip the module's own root and self-references.
       if (dep === MODULE_PATH) continue;
+      internalImports.add(dep);
+    }
+
+    // Test-only imports are real dependencies too: a package's _test.go
+    // files can import a package that the library itself never imports, and
+    // a change to that package changes the test binary. `go list` reports
+    // them separately from Deps, in TestImports and XTestImports.
+    //
+    // Without these edges a change to internal/store/sqlite would select
+    // nothing at all, because internal/store/sqlstore's tests import it
+    // while the library does not.
+    for (const dep of [
+      ...(pkg.TestImports || []),
+      ...(pkg.XTestImports || []),
+    ]) {
+      if (!dep.startsWith(MODULE_PATH)) continue;
+      if (dep === MODULE_PATH) continue;
+      if (dep === pkg.ImportPath) continue;
       internalImports.add(dep);
     }
     imports.set(pkg.ImportPath, internalImports);
@@ -95,6 +114,19 @@ export function buildPackageGraph(repoRoot) {
         if (!embedOwner.has(rel)) embedOwner.set(rel, new Set());
         embedOwner.get(rel).add(pkg.ImportPath);
       }
+
+      // Remember the directory each embedded file lives under, so a DELETED
+      // asset can still be traced to its embedder. `go list` no longer lists
+      // a deleted file in EmbedFiles, but the package that embeds that
+      // directory is still there.
+      for (const file of embeds) {
+        const abs = path.join(pkg.Dir, file);
+        const rel = path.relative(repoRoot, abs).split(path.sep).join("/");
+        const slash = rel.lastIndexOf("/");
+        const dir = slash === -1 ? "" : rel.slice(0, slash);
+        if (!embedRoots.has(dir)) embedRoots.set(dir, new Set());
+        embedRoots.get(dir).add(pkg.ImportPath);
+      }
     }
   }
 
@@ -104,13 +136,23 @@ export function buildPackageGraph(repoRoot) {
     if (!dependents.has(pkg)) dependents.set(pkg, new Set());
   }
 
+  // Reverse of dirOf: a repo-relative directory to its import path. The
+  // manifest names packages by directory, so this is how a manifest key is
+  // resolved to a package the graph knows about.
+  const importPathOfDir = new Map();
+  for (const [pkg, dir] of dirOf) {
+    if (!importPathOfDir.has(dir)) importPathOfDir.set(dir, pkg);
+  }
+
   return {
     packages,
     dirOf,
+    importPathOfDir,
     imports,
     dependents,
     embeddedOf,
     embedOwner,
+    embedRoots,
     hasTests,
   };
 }
@@ -175,6 +217,27 @@ export function ownerPackage(graph, relPath) {
 }
 
 /**
+ * Resolve a package name to an import path the graph knows about.
+ *
+ * Accepts either a repo-relative directory ("internal/store/sqlstore") or a
+ * full import path ("github.com/media-link/media-link/internal/store").
+ * Returns null when the name matches no package.
+ */
+export function resolvePackage(graph, name) {
+  if (!name) return null;
+  if (graph.dirOf.has(name)) return name;
+  const byDir = graph.importPathOfDir.get(name);
+  if (byDir) return byDir;
+  if (name.startsWith(MODULE_PATH)) return null;
+  // Last resort: a trailing path that matches a package directory.
+  const suffix = "/" + name.replace(/^\.\//, "").replace(/\/$/, "");
+  for (const [pkg, dir] of graph.dirOf) {
+    if (dir.endsWith(suffix)) return pkg;
+  }
+  return null;
+}
+
+/**
  * The package(s) that embed a given file, if any.
  *
  * This is the `go:embed` half of the dependency story: `internal/web` embeds
@@ -185,7 +248,22 @@ export function ownerPackage(graph, relPath) {
  * Returns a list because more than one package could embed the same file.
  */
 export function embedOwnerPackages(graph, relPath) {
-  return [...(graph.embedOwner.get(relPath) ?? [])];
+  const owners = new Set(graph.embedOwner.get(relPath) ?? []);
+
+  // A deleted asset is no longer listed in EmbedFiles, because it no longer
+  // matches the //go:embed pattern. Fall back to the directory it used to
+  // live in: the package that embeds that directory still embeds it.
+  if (owners.size === 0) {
+    const slash = relPath.lastIndexOf("/");
+    if (slash !== -1) {
+      const dir = relPath.slice(0, slash);
+      for (const pkg of graph.embedRoots.get(dir) ?? []) {
+        owners.add(pkg);
+      }
+    }
+  }
+
+  return [...owners];
 }
 
 /**

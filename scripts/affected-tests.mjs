@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
 import { detectChanges } from "./affected/changes.mjs";
 import {
@@ -28,6 +29,7 @@ import {
   embedOwnerPackages,
   affectedPackages,
   packagesWithTests,
+  resolvePackage,
   toTestPatterns,
 } from "./affected/gopkg.mjs";
 import {
@@ -40,11 +42,39 @@ import {
   inferJsDeps,
   findJsTests,
   listJsTestsInPackageJson,
+  jsSourceCandidates,
 } from "./affected/deps.mjs";
 import { runJsTest, runGoTests } from "./affected/runner.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "..");
+/**
+ * The repository the tool operates on.
+ *
+ * Normally the repo the tool itself lives in. When the current working
+ * directory is inside a git working tree, that one is used instead, so the
+ * tool can be pointed at a checkout from anywhere.
+ */
+function resolveRepoRoot() {
+  const fromCwd = process.cwd();
+  try {
+    execFileSync("git", ["rev-parse", "--git-dir"], {
+      cwd: fromCwd,
+      stdio: "ignore",
+    });
+    // Only use the cwd when it actually contains this tool's manifest, so a
+    // random git repo elsewhere cannot be picked up by accident.
+    if (
+      fs.existsSync(path.join(fromCwd, "scripts", "affected", "manifest.json"))
+    ) {
+      return fromCwd;
+    }
+  } catch {
+    // Not a git working tree; fall through to the script's own repo.
+  }
+  return path.resolve(HERE, "..");
+}
+
+const REPO_ROOT = resolveRepoRoot();
 
 const C = {
   reset: "[0m",
@@ -107,7 +137,10 @@ function classify(relPath) {
   if (relPath.endsWith("_test.go")) return "go-test";
   if (relPath.endsWith(".go")) return "go-source";
   if (relPath.endsWith(".test.js")) return "js-test";
-  if (relPath.startsWith("internal/web/web/static/js/")) return "js-source";
+  // Any JavaScript is client-side source, wherever it lives. A stray .js
+  // file outside the known static directories is exactly the kind of thing
+  // that would otherwise slip through unnoticed.
+  if (relPath.endsWith(".js")) return "js-source";
   if (relPath.startsWith("internal/web/web/static/css/")) return "css-source";
   if (relPath.startsWith("internal/web/web/templates/")) return "template";
   if (relPath.startsWith("migrations/")) return "migration";
@@ -167,9 +200,12 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     }
   }
 
-  // Auto-inferred dependencies.
+  // Auto-inferred dependencies. The candidate list is computed once, from
+  // the working tree, so a source file added today is visible to inference
+  // today.
+  const candidates = jsSourceCandidates(repoRoot);
   for (const test of runnable) {
-    const { files, templates } = inferJsDeps(repoRoot, test);
+    const { files, templates } = inferJsDeps(repoRoot, test, candidates);
     const deps = [...files, ...templates];
     if (deps.length === 0) {
       // A test that reads no source file yields no dependency. That is
@@ -276,6 +312,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
   const reasons = new Map();
   const changedPkgs = new Set();
   const escalateAll = [];
+  const manifestProblems = [];
 
   const note = (pkg, reason) => {
     if (!reasons.has(pkg)) reasons.set(pkg, new Set());
@@ -313,7 +350,16 @@ function selectGoPackages(graph, manifest, changedFiles) {
 
   // Manifest-declared extra edges: a changed path can pull in a package that
   // the import graph does not know about.
-  for (const [pkg, spec] of Object.entries(manifest.extraGoPackages)) {
+  for (const [rawPkg, spec] of Object.entries(manifest.extraGoPackages)) {
+    const pkg = resolvePackage(graph, rawPkg);
+    if (!pkg) {
+      // A manifest key that matches no package is a configuration error:
+      // the edge it declares would never run anything.
+      manifestProblems.push(
+        `manifest: extraGoPackages names an unknown package: ${rawPkg}`
+      );
+      continue;
+    }
     const deps = Array.isArray(spec) ? spec : spec.dependsOn ?? [];
     const matchers = compilePatterns(deps);
     for (const file of changedFiles) {
@@ -341,7 +387,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
   }
 
   const affected = affectedPackages(graph, changedPkgs);
-  return { affected, changedPkgs, reasons, escalateAll };
+  return { affected, changedPkgs, reasons, escalateAll, manifestProblems };
 }
 
 /**
@@ -350,9 +396,32 @@ function selectGoPackages(graph, manifest, changedFiles) {
  * These are reported, never silently dropped: an unmapped change means we
  * cannot prove a test was unnecessary.
  */
-function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
+/**
+ * Which changed files could not be mapped to any test.
+ *
+ * These are reported, never silently dropped: an unmapped change means we
+ * cannot prove a test was unnecessary.
+ *
+ * Coverage is decided PER FILE, not per run: a change is covered only if
+ * some selection was made *because of that file*. Deciding it per run would
+ * claim that an unrelated file is covered just because something else
+ * happened to select a test.
+ */
+function findUnmapped(changedFiles, go, js, graph) {
   const unmapped = [];
   const toolFiles = [];
+
+  // The files that caused each Go package to be selected.
+  const goCoveredBy = new Map();
+  for (const [pkg, reasons] of go.reasons) {
+    for (const reason of reasons) {
+      const match = reason.match(/(?:source|test file|embedded asset|manifest edge|migration|dependency manifest) changed: (.+)$/);
+      if (!match) continue;
+      const file = match[1];
+      if (!goCoveredBy.has(file)) goCoveredBy.set(file, new Set());
+      goCoveredBy.get(file).add(pkg);
+    }
+  }
 
   for (const file of changedFiles) {
     const kind = classify(file);
@@ -376,20 +445,29 @@ function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
       kind === "migration" ||
       kind === "gomod"
     ) {
-      covered = goSelected > 0;
+      covered = (goCoveredBy.get(file)?.size ?? 0) > 0;
+      // A Go file with no owning package (a file in a directory that is not
+      // a package) is only covered if a manifest edge claimed it.
+      if (!covered && kind === "go-source") {
+        covered = ownerPackage(graph, file) !== null;
+      }
     } else if (kind === "js-test") {
-      covered = jsSelected.reasons.has(file);
+      covered = js.reasons.has(file);
     } else if (
       kind === "js-source" ||
       kind === "css-source" ||
       kind === "template"
     ) {
-      // A JS/CSS/template change is covered when some JS test was selected
-      // for it, or when the file is embedded into a Go package whose tests
-      // were selected.
-      covered = jsSelected.selected.length > 0;
-      if (!covered && embedOwnerPackages(graph, file).length > 0) {
-        covered = goSelected > 0;
+      // Covered when a JS test was selected *because of this file*, or when
+      // the file is embedded into a Go package selected because of it.
+      covered = js.reasons.has(file);
+      if (!covered) {
+        for (const embedder of embedOwnerPackages(graph, file)) {
+          if (goCoveredBy.get(file)?.has(embedder)) {
+            covered = true;
+            break;
+          }
+        }
       }
     }
 
@@ -473,9 +551,14 @@ async function main() {
   }
 
   const go = selectGoPackages(graph, manifest, changed.files);
+  if (go.manifestProblems.length > 0) {
+    console.error(`${C.red}[affected-tests]${C.reset} manifest problems:`);
+    for (const p of go.manifestProblems) console.error(`  - ${p}`);
+    return 2;
+  }
   const js = selectJsTests(repoRoot, manifest, changed.files);
   const goPatterns = toTestPatterns(packagesWithTests(graph, go.affected));
-  const { unmapped, toolFiles } = findUnmapped(changed.files, go.affected.size, js, graph);
+  const { unmapped, toolFiles } = findUnmapped(changed.files, go, js, graph);
 
   // ---- report the plan -------------------------------------------------
   console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since ${base}:`);
