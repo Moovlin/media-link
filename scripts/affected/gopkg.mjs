@@ -233,11 +233,18 @@ export function ownerPackage(graph, relPath) {
 export function resolvePackage(graph, name) {
   if (!name) return null;
   if (graph.dirOf.has(name)) return name;
-  const byDir = graph.importPathOfDir.get(name);
+
+  // Normalise: strip a leading "./" and any trailing slash.
+  const norm = name.replace(/^\.\//, "").replace(/\/$/, "");
+  if (graph.dirOf.has(norm)) return norm;
+
+  const byDir = graph.importPathOfDir.get(norm);
   if (byDir) return byDir;
-  if (name.startsWith(MODULE_PATH)) return null;
+
+  if (norm.startsWith(MODULE_PATH)) return null;
+
   // Last resort: a trailing path that matches a package directory.
-  const suffix = "/" + name.replace(/^\.\//, "").replace(/\/$/, "");
+  const suffix = "/" + norm;
   for (const [pkg, dir] of graph.dirOf) {
     if (dir.endsWith(suffix)) return pkg;
   }
