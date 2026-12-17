@@ -276,9 +276,9 @@ const SHARED_INFRA = {
   // Any Go-side change: go.mod/go.sum move every dependency.
   "go.mod": "go",
   "go.sum": "go",
-  // The JS test runner itself.
+  // The JS test runner itself. package-lock.json is gitignored, so it can
+  // never appear in the change list.
   "package.json": "js",
-  "package-lock.json": "js",
 };
 
 /**

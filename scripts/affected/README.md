@@ -31,7 +31,14 @@ guessing.
 the templates, and `migrations` embeds the SQL; changing one of those changes
 the bytes of the embedding package's test binary even though no import moved.
 The tool reads the embedded-file list from `go list` and maps each asset back
-to its owner.
+to its owner. A *deleted* asset is traced to its embedder too, through the
+directory it used to live in.
+
+Test-only imports count as edges as well. `go list` reports the imports that
+appear only in `_test.go` files separately from the library's own imports, and
+they are part of the graph: `internal/store/sqlstore`'s tests import
+`internal/store/sqlite`, so a change to the sqlite driver must run the
+sqlstore tests even though the library never imports it.
 
 **JS: file level.** Each test in `tests/*.test.js` is selected when a file it
 depends on changed. The candidate set is the tests the `test:js` script
@@ -41,8 +48,10 @@ run, so it is never selected either (the tool says so in its output).
 Dependencies come from two places:
 
 - *Automatic* — the test reads its subject off disk with `fs.readFileSync`, so
-  the tool finds the path in the test source. Today that covers `app.js` (29
-  tests), `api.js` (3 tests) and `app.css` (1 test).
+  the tool finds the path in the test source. The list of candidate files is
+  discovered from the working tree rather than hardcoded, so a source file
+  added later is visible to inference without touching the tool. Today that
+  covers `app.js` (29 tests), `api.js` (3 tests) and `app.css` (1 test).
 - *Declared* — `scripts/affected/manifest.json` records the dependencies that
   static analysis cannot see: a JS test that asserts on an API response shape
   depends on the Go handler that produces it, even though it never imports it.
@@ -57,9 +66,15 @@ nothing is a bug in the inference, not a reason to skip the test.
   or `node scripts/affected-tests.mjs --all`.
 - **It will not silently skip work.** A changed file with no known test
   mapping is reported by name in the output, so you can see that nothing ran
-  for it. With `--strict` those unmapped files make the tool exit `2`.
+  for it. Coverage is decided per file — a change is only considered covered
+  if some selection was made *because of that file*. With `--strict` the
+  unmapped files make the tool exit `2`.
 - **It will not stop at the first failure.** Every selected test runs; the
   exit status is the aggregate.
+- **It will not treat a broken setup as a green run.** A missing git
+  working tree, an unreadable manifest, a `test:js` script that names no
+  test file, or a test command that cannot be started are all tool errors
+  (exit `2`), not passes.
 
 ## Escalation
 
@@ -68,9 +83,10 @@ Some changes cannot be narrowed down, so they escalate:
 | Changed | Effect |
 |---|---|
 | `go.mod`, `go.sum` | every Go package |
-| `package.json`, `package-lock.json` | every JS test |
+| `package.json` | every JS test |
 | `Makefile`, CI workflows | every Go package |
 | `.env.example` | every Go package |
+| `.gitignore` | every Go package and every JS test |
 | A changed `*_test.go` | that file's package |
 | A changed `*.test.js` | that test |
 
@@ -116,7 +132,7 @@ which packages were pulled in as dependents rather than changed directly.
 |---|---|
 | `0` | the selected tests passed, or there was nothing to do |
 | `1` | a selected test failed |
-| `2` | the tool could not compute a selection (bad manifest, git/go failure), or `--strict` found unmapped files |
+| `2` | the tool could not compute a selection (not a git tree, bad manifest, no runnable JS tests, a test command that could not start), or `--strict` found unmapped files |
 
 ## Keeping the manifest honest
 
@@ -146,9 +162,17 @@ There is also an audit script that checks the *selection* itself:
 bash scripts/affected/audit.sh
 ```
 
-For a list of representative files it touches each one in turn, asks the tool
-what it would run, and compares that against an independently computed
-reverse-dependency closure of the package graph (including `go:embed` owners).
+It has two stages:
+
+1. For a list of representative files it touches each one in turn, asks the
+   tool what it would run, and compares that against an independently computed
+   reverse-dependency closure of the package graph (including the `go:embed`
+   owners and the test-only import edges).
+2. It checks that every source file a test reads off disk is found by the
+   dependency inference. This stage walks the whole source tree rather than
+   the tool's own candidate list, so it fails when the inference breaks
+   instead of failing with it.
+
 It is a development aid, not part of the test run.
 
 ## How it is wired up
