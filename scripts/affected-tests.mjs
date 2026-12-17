@@ -410,9 +410,19 @@ async function main() {
 
   // ---- explicit full-suite opt-in -------------------------------------
   if (args.all) {
-    console.log(`${C.bold}[affected-tests]${C.reset} --all: running the full suite.`);
-    const goCode = (await runGoTests(["./..."], repoRoot)).code;
     const tests = listJsTestsInPackageJson(repoRoot);
+    console.log(
+      `${C.bold}[affected-tests]${C.reset} --all: the full suite — ${tests.length} JS test file(s) and every Go package.`
+    );
+
+    if (args.dryRun) {
+      console.log(
+        `\n${C.bold}[affected-tests]${C.reset} dry run — nothing was executed.`
+      );
+      return 0;
+    }
+
+    const goCode = (await runGoTests(["./..."], repoRoot)).code;
     let jsCode = 0;
     for (const test of tests) {
       const result = await runJsTest(test, repoRoot);
