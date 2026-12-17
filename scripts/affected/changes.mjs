@@ -22,21 +22,33 @@ function git(args, { allowFail = false, cwd } = {}) {
 }
 
 /**
- * True when the path is ignored by git (build output, node_modules, data/...).
- * Untracked-but-ignored files never show up in the change list anyway; this
- * guards the case where a file is tracked but later matches an ignore rule.
+ * The subset of the given paths that git ignores.
+ *
+ * Batched through a single `git check-ignore --stdin` call: one process per
+ * file is wasteful on a large changeset, and this runs on every invocation.
  */
-function isIgnored(repoRoot, relPath) {
+function filterIgnored(repoRoot, paths) {
+  if (paths.length === 0) return new Set();
+
+  const ignored = new Set();
+  let stdout;
   try {
-    // `git check-ignore` exits 0 when the path is ignored, 1 when not.
-    execFileSync("git", ["check-ignore", "-q", relPath], {
+    stdout = execFileSync("git", ["check-ignore", "--stdin", "-z"], {
       cwd: repoRoot,
-      stdio: "ignore",
+      input: paths.join("\0"),
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "ignore"],
     });
-    return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // git check-ignore exits 1 when nothing matched, which is not an error.
+    if (err.stdout) stdout = err.stdout;
+    else return ignored;
   }
+
+  for (const path of stdout.split("\0")) {
+    if (path) ignored.add(path);
+  }
+  return ignored;
 }
 
 /**
@@ -134,9 +146,11 @@ export function detectChanges(repoRoot, base = "HEAD") {
     }
   }
 
+  const ignored = filterIgnored(repoRoot, [...status.keys()]);
+
   const files = [];
-  for (const [path, code] of status) {
-    if (isIgnored(repoRoot, path)) continue;
+  for (const path of status.keys()) {
+    if (ignored.has(path)) continue;
     files.push(path);
   }
 

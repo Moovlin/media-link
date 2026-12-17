@@ -191,9 +191,10 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   }
 
   // Shared JS infrastructure escalates to every JS test.
-  const escalateAll = changedFiles.filter(
-    (f) => sharedInfraEcosystem(f) === "js"
-  );
+  const escalateAll = changedFiles.filter((f) => {
+    const eco = sharedInfraEcosystem(f);
+    return eco === "js" || eco === "both";
+  });
   if (escalateAll.length > 0) {
     for (const test of runnable) {
       note(test, `test runner changed: ${escalateAll.join(", ")}`);
@@ -292,6 +293,9 @@ const SHARED_INFRA_GLOBS = [
   { pattern: ".github/workflows/*", ecosystem: "go" },
   // The environment contract the config package reads.
   { pattern: ".env.example", ecosystem: "go" },
+  // .gitignore decides what the change detector can see at all: a change
+  // to it can hide or reveal files, so it escalates to both suites.
+  { pattern: ".gitignore", ecosystem: "both" },
 ];
 
 /**
@@ -338,7 +342,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
   for (const file of changedFiles) {
     // Shared infrastructure escalates to every package.
     const infra = sharedInfraEcosystem(file);
-    if (infra === "go") {
+    if (infra === "go" || infra === "both") {
       escalateAll.push(file);
       continue;
     }
