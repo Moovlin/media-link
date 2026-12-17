@@ -148,7 +148,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
 
   // Shared JS infrastructure escalates to every JS test.
   const escalateAll = changedFiles.filter(
-    (f) => SHARED_INFRA[f] === "js"
+    (f) => sharedInfraEcosystem(f) === "js"
   );
   if (escalateAll.length > 0) {
     for (const test of runnable) {
@@ -230,6 +230,46 @@ const SHARED_INFRA = {
 };
 
 /**
+ * Paths that change how the suite is invoked, per ecosystem.
+ *
+ * These escalate rather than being skipped: a broken runner must not look
+ * like "no test was affected".
+ */
+const SHARED_INFRA_GLOBS = [
+  // The documented entry points for the suites.
+  { pattern: "Makefile", ecosystem: "go" },
+  { pattern: ".github/workflows/*", ecosystem: "go" },
+  // The environment contract the config package reads.
+  { pattern: ".env.example", ecosystem: "go" },
+];
+
+/**
+ * Paths that change the selector itself.
+ *
+ * These are deliberately NOT escalated: the tool's own source is not part of
+ * the application's test surface, and escalating on every edit to the tool
+ * would make the tool useless while you are working on the tool. They are
+ * reported as unmapped instead, so they are still visible.
+ */
+const TOOL_PATHS = [
+  "scripts/affected-tests.mjs",
+  "scripts/affected/**",
+];
+
+/**
+ * The ecosystem a shared-infrastructure path escalates to, or null.
+ */
+function sharedInfraEcosystem(filePath) {
+  const direct = SHARED_INFRA[filePath];
+  if (direct) return direct;
+
+  for (const { pattern, ecosystem } of SHARED_INFRA_GLOBS) {
+    if (matchesAny(compilePatterns([pattern]), filePath)) return ecosystem;
+  }
+  return null;
+}
+
+/**
  * Select the Go packages affected by the change set.
  */
 function selectGoPackages(graph, manifest, changedFiles) {
@@ -245,7 +285,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
 
   for (const file of changedFiles) {
     // Shared infrastructure escalates to every package.
-    const infra = SHARED_INFRA[file];
+    const infra = sharedInfraEcosystem(file);
     if (infra === "go") {
       escalateAll.push(file);
       continue;
@@ -312,9 +352,18 @@ function selectGoPackages(graph, manifest, changedFiles) {
  */
 function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
   const unmapped = [];
+  const toolFiles = [];
 
   for (const file of changedFiles) {
     const kind = classify(file);
+
+    // The tool's own source is not part of the application's test surface.
+    // It is listed separately so it stays visible without pretending it
+    // needs the app's tests.
+    if (matchesAny(compilePatterns(TOOL_PATHS), file)) {
+      toolFiles.push(file);
+      continue;
+    }
 
     // Documentation and tooling changes carry no test obligation.
     if (kind === "docs" || kind === "npm" || kind === "other") continue;
@@ -347,7 +396,7 @@ function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
     if (!covered) unmapped.push({ file, kind });
   }
 
-  return unmapped;
+  return { unmapped, toolFiles };
 }
 
 async function main() {
@@ -408,7 +457,7 @@ async function main() {
   const go = selectGoPackages(graph, manifest, changed.files);
   const js = selectJsTests(repoRoot, manifest, changed.files);
   const goPatterns = toTestPatterns(packagesWithTests(graph, go.affected));
-  const unmapped = findUnmapped(changed.files, go.affected.size, js, graph);
+  const { unmapped, toolFiles } = findUnmapped(changed.files, go.affected.size, js, graph);
 
   // ---- report the plan -------------------------------------------------
   console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since HEAD:`);
@@ -452,6 +501,13 @@ async function main() {
     for (const { file, kind } of unmapped) {
       console.log(`  ${file} ${C.dim}(${kind})${C.reset}`);
     }
+  }
+
+  if (toolFiles.length > 0) {
+    console.log(
+      `\n${C.dim}[affected-tests]${C.reset} ${toolFiles.length} changed file(s) belong to the selector itself (not the app's test surface):`
+    );
+    for (const file of toolFiles) console.log(`  ${C.dim}${file}${C.reset}`);
   }
 
   if (args.explain && go.reasons.size > 0) {
