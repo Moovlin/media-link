@@ -30,6 +30,12 @@ Changed files with no known test mapping are reported by name and skipped.
 They are never dropped silently; `--strict` turns their presence into a
 non-zero exit.
 
+Shared infrastructure escalates rather than being narrowed: `go.mod`,
+`go.sum`, the `Makefile`, CI workflows and `.env.example` select every Go
+package, and `package.json` selects every JS test. The selector's own source
+is the exception — it is not part of the application's test surface, so it is
+listed separately instead of escalating.
+
 See `scripts/affected/README.md` for the full description, the flags and the
 exit codes.
 

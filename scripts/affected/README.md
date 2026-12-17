@@ -34,7 +34,11 @@ The tool reads the embedded-file list from `go list` and maps each asset back
 to its owner.
 
 **JS: file level.** Each test in `tests/*.test.js` is selected when a file it
-depends on changed. Dependencies come from two places:
+depends on changed. The candidate set is the tests the `test:js` script
+actually runs — a test file that exists but is not in that script is never
+run, so it is never selected either (the tool says so in its output).
+
+Dependencies come from two places:
 
 - *Automatic* — the test reads its subject off disk with `fs.readFileSync`, so
   the tool finds the path in the test source. Today that covers `app.js` (29
@@ -42,6 +46,10 @@ depends on changed. Dependencies come from two places:
 - *Declared* — `scripts/affected/manifest.json` records the dependencies that
   static analysis cannot see: a JS test that asserts on an API response shape
   depends on the Go handler that produces it, even though it never imports it.
+
+A test that reads source files but yields no inferred dependency is treated as
+depending on everything, and reported as a warning — an inference that finds
+nothing is a bug in the inference, not a reason to skip the test.
 
 ## What it will not do
 
@@ -52,6 +60,25 @@ depends on changed. Dependencies come from two places:
   for it. With `--strict` those unmapped files make the tool exit `2`.
 - **It will not stop at the first failure.** Every selected test runs; the
   exit status is the aggregate.
+
+## Escalation
+
+Some changes cannot be narrowed down, so they escalate:
+
+| Changed | Effect |
+|---|---|
+| `go.mod`, `go.sum` | every Go package |
+| `package.json`, `package-lock.json` | every JS test |
+| `Makefile`, CI workflows | every Go package |
+| `.env.example` | every Go package |
+| A changed `*_test.go` | that file's package |
+| A changed `*.test.js` | that test |
+
+The selector's own source (`scripts/affected-tests.mjs`, `scripts/affected/`)
+is deliberately *not* escalated: it is not part of the application's test
+surface, and escalating on every edit to the tool would make the tool
+useless while you are working on it. Those files are listed separately in
+the output instead, so they stay visible.
 
 ## Output
 
