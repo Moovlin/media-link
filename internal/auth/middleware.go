@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/media-link/media-link/internal/clientip"
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/httpx"
 	"github.com/media-link/media-link/internal/model"
@@ -20,14 +20,20 @@ var errInvalidCredentials = errors.New("invalid or revoked API token")
 
 // Authenticator implements the configured chain of auth strategies.
 type Authenticator struct {
-	store  store.Store
-	cfg    *config.Config
-	logger *slog.Logger
+	store    store.Store
+	cfg      *config.Config
+	logger   *slog.Logger
+	resolver *clientip.Resolver
 }
 
 // New creates an Authenticator.
 func New(st store.Store, cfg *config.Config, logger *slog.Logger) *Authenticator {
-	return &Authenticator{store: st, cfg: cfg, logger: logger}
+	return &Authenticator{
+		store:    st,
+		cfg:      cfg,
+		logger:   logger,
+		resolver: clientip.New(cfg.TrustedProxies),
+	}
 }
 
 // Middleware wraps a handler and requires an authenticated principal.
@@ -35,15 +41,32 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, err := a.authenticate(w, r)
 		if err != nil {
+			a.logAuthFailure(r, "invalid_credentials", err)
 			a.unauthorized(w, err.Error())
 			return
 		}
 		if principal == nil {
+			a.logAuthFailure(r, "missing_credentials", nil)
 			a.unauthorized(w, "Authentication is required")
 			return
 		}
 		a.serve(w, r, next, principal)
 	})
+}
+
+// logAuthFailure records a rejected authentication attempt with the network
+// identity of the caller. Repeated failures from one address are the
+// signature of credential probing, so they must be visible at WARN.
+func (a *Authenticator) logAuthFailure(r *http.Request, reason string, err error) {
+	attrs := []any{
+		"event", "auth_failure",
+		"reason", reason,
+	}
+	attrs = append(attrs, a.resolver.AuthAuditAttrs(r)...)
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	a.logger.Warn("auth", attrs...)
 }
 
 // OptionalAuth runs the same strategies but never rejects the request. It is
@@ -253,23 +276,7 @@ func (a *Authenticator) touchToken(ctx context.Context, token *model.Token) {
 }
 
 func (a *Authenticator) proxyPrincipal(r *http.Request) (*Principal, bool) {
-	host := r.RemoteAddr
-	if parsed, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		host = parsed
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	if ip == nil {
-		return nil, false
-	}
-
-	trusted := false
-	for _, network := range a.cfg.TrustedProxies {
-		if network.Contains(ip) {
-			trusted = true
-			break
-		}
-	}
-	if !trusted {
+	if !a.resolver.TrustsPeer(r) {
 		return nil, false
 	}
 

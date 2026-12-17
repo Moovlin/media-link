@@ -10,6 +10,7 @@ import (
 
 	"github.com/media-link/media-link/internal/api/handlers"
 	"github.com/media-link/media-link/internal/auth"
+	"github.com/media-link/media-link/internal/clientip"
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/httpx"
 	"github.com/media-link/media-link/internal/metadata"
@@ -136,7 +137,9 @@ func New(
 	staticFS := http.FS(rootFS)
 	mux.Handle("/static/", staticCacheControl(http.StripPrefix("/static", http.FileServer(staticFS))))
 	mux.Handle("/", uiMux)
-	handler := requestLogger(logger, mux)
+	// The request id is assigned outermost so that the request the logger
+	// receives already carries the id in its context.
+	handler := requestIDMiddleware(requestLogger(logger, clientip.New(cfg.TrustedProxies), mux))
 	if cfg.UIBasePath != "" {
 		handler = wrapBasePrefix(cfg.UIBasePath, handler)
 	}
@@ -201,7 +204,11 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
+// requestLogger logs one line per request with the metadata needed to audit
+// and investigate traffic: the request id, the network identity of the caller
+// (the socket peer and the forwarded chain) and the client-supplied headers
+// that identify the client.
+func requestLogger(logger *slog.Logger, resolver *clientip.Resolver, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -214,7 +221,9 @@ func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"status", recorder.status,
 			"duration_ms", time.Since(start).Milliseconds(),
+			"request_id", RequestID(r),
 		}
+		attrs = append(attrs, resolver.AuditAttrs(r)...)
 		// Every open tab polls /changes every few seconds, so logging successful
 		// polls at INFO would bury the log in identical lines. Failures still
 		// need to stay visible at any configured level.
@@ -226,6 +235,15 @@ func requestLogger(logger *slog.Logger, next http.Handler) http.Handler {
 			}
 			return
 		}
-		logger.Info("request", attrs...)
+		// A rejected request is the interesting one during an investigation:
+		// brute-force attempts and credential probing all land here.
+		switch {
+		case recorder.status == http.StatusUnauthorized || recorder.status == http.StatusForbidden:
+			logger.Warn("request", attrs...)
+		case recorder.status >= http.StatusInternalServerError:
+			logger.Error("request", attrs...)
+		default:
+			logger.Info("request", attrs...)
+		}
 	})
 }

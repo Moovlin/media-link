@@ -160,6 +160,10 @@ Bring everything up with `docker compose up -d --build` and confirm with
   `/api/oidc/end-session`) with the stored ID token as hint.
 - **Audit:** login, callback and logout outcomes are logged via `slog` with
   subject/IP where applicable; Pocket ID logs the passkey events themselves.
+  Rejected authentication attempts are logged at `warn` with
+  `event=auth_failure`, a `reason` and the caller's addresses. See
+  "Logging and audit trail" in the README for the IP fields and how
+  `X-Forwarded-For` is trusted.
 
 ## 6. Local development (no tunnel)
 

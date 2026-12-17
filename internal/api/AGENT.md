@@ -14,7 +14,20 @@ handler tree.
   `POST /auth/oidc/logout` under `authenticator.OptionalAuth`, with CSRF on the
   logout POST. Mounts the embedded UI handler and `/static/` file server, and
   optionally wraps everything under `MEDIALINK_UI_BASE_PATH` (`wrapBasePrefix`).
-  Also contains `requestLogger` (skips health probes).
+  Also contains `requestLogger` (skips health probes) and `requestIDMiddleware`.
+- `requestLogger` logs one line per request with `method`, `path`, `status`,
+  `duration_ms`, `request_id` and the network identity of the caller:
+  `peer_ip` (the socket address, the only value the client cannot forge),
+  `client_ip` (the attributed address), `xff_trusted` (whether the forwarded
+  header was believed), plus `xff`, `user_agent`, `referer` and `origin` when
+  present. A 401/403 is logged at WARN, a 5xx at ERROR, the rest at INFO.
+  Addresses come from `clientip.Resolver`, so `X-Forwarded-For` is only
+  believed when the peer is in `MEDIALINK_TRUSTED_PROXIES`.
+- `requestid.go` — `requestIDMiddleware` assigns a correlation id to every
+  request, reusing an inbound `X-Request-Id` when present and otherwise
+  generating a UUID. It wraps `requestLogger` from the outside so the
+  request the logger sees already carries the id in its context;
+  `RequestID(r)` reads it back.
 - `staticCacheControl` wraps the `/static/` file server with an explicit
   `Cache-Control`: versioned URLs (`?v=…`, which the UI's `asset` template
   helper derives from the embedded bytes) get
