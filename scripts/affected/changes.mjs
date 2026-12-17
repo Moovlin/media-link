@@ -40,13 +40,15 @@ function isIgnored(repoRoot, relPath) {
 }
 
 /**
- * List the files changed in the working tree relative to HEAD.
+ * List the files changed in the working tree relative to a base ref.
  *
+ * @param {string} repoRoot
+ * @param {string} [base] the ref to compare against; defaults to HEAD
  * @returns {{ files: string[], status: Map<string,string> }}
  *   `files` are repo-relative POSIX paths; `status` maps path -> git status
  *   code (M, A, D, R, ? for untracked).
  */
-export function detectChanges(repoRoot) {
+export function detectChanges(repoRoot, base = "HEAD") {
   const status = new Map();
   const opts = { cwd: repoRoot };
 
@@ -59,11 +61,22 @@ export function detectChanges(repoRoot) {
   });
   const unborn = hasHead === "";
 
+  // A base ref that does not exist is a user error, not an empty change set.
+  if (!unborn) {
+    const hasBase = git(["rev-parse", "--verify", `${base}^{commit}`], {
+      allowFail: true,
+      ...opts,
+    });
+    if (!hasBase) {
+      throw new Error(`base ref not found: ${base}`);
+    }
+  }
+
   // Tracked modifications, additions, deletions and renames. --name-status
   // gives us the code per path; renames come as "R100<old>\t<new>".
   const nameStatus = unborn
     ? ""
-    : git(["diff", "--name-status", "-z", "HEAD"], {
+    : git(["diff", "--name-status", "-z", base], {
         allowFail: true,
         ...opts,
       });

@@ -422,9 +422,10 @@ async function main() {
   }
 
   // ---- detect changes -------------------------------------------------
+  const base = args.base ?? "HEAD";
   let changed;
   try {
-    changed = detectChanges(repoRoot);
+    changed = detectChanges(repoRoot, base);
   } catch (err) {
     console.error(`${C.red}[affected-tests]${C.reset} ${err.message}`);
     return 2;
@@ -447,7 +448,7 @@ async function main() {
 
   if (changed.files.length === 0) {
     console.log(
-      `${C.green}[affected-tests]${C.reset} no changes since HEAD — nothing to test.`
+      `${C.green}[affected-tests]${C.reset} no changes since ${base} — nothing to test.`
     );
     return 0;
   }
@@ -467,7 +468,7 @@ async function main() {
   const { unmapped, toolFiles } = findUnmapped(changed.files, go.affected.size, js, graph);
 
   // ---- report the plan -------------------------------------------------
-  console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since HEAD:`);
+  console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since ${base}:`);
   for (const file of changed.files) {
     const code = changed.status.get(file);
     console.log(`  ${C.cyan}${code}${C.reset} ${file} ${C.dim}(${classify(file)})${C.reset}`);

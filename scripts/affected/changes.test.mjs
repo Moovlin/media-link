@@ -164,5 +164,42 @@ test("files in a subdirectory are reported with their full path", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("a custom base ref is compared against instead of HEAD", () => {
+  const dir = makeRepo();
+  // Commit a second change, then make another on top.
+  fs.writeFileSync(path.join(dir, "a.txt"), "second\n");
+  execFileSync("git", ["add", "-A"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-q", "-m", "second"], { cwd: dir, stdio: "ignore" });
+  const secondCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: dir,
+    encoding: "utf8",
+  }).trim();
+
+  // Against HEAD (the second commit) nothing changed yet.
+  assert.deepEqual(detectChanges(dir).files, []);
+
+  // Change a file after the second commit.
+  fs.writeFileSync(path.join(dir, "b.txt"), "third\n");
+
+  // Against HEAD: only b.txt.
+  assert.deepEqual(detectChanges(dir).files, ["b.txt"]);
+
+  // Against the first commit: a.txt changed too.
+  const files = detectChanges(dir, `${secondCommit}~1`).files;
+  assert.ok(files.includes("a.txt"), "a.txt reported against the older base");
+  assert.ok(files.includes("b.txt"), "b.txt reported against the older base");
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("an unknown base ref is an error, not an empty change set", () => {
+  const dir = makeRepo();
+  assert.throws(
+    () => detectChanges(dir, "no-such-ref"),
+    /base ref not found/
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;
