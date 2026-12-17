@@ -110,6 +110,17 @@ npm run test:affected:unit
 These cover glob matching, manifest validation, dependency inference and the
 git change detection (against real throwaway repositories, not mocks).
 
+There is also an audit script that checks the *selection* itself:
+
+```sh
+bash scripts/affected/audit.sh
+```
+
+For a list of representative files it touches each one in turn, asks the tool
+what it would run, and compares that against an independently computed
+reverse-dependency closure of the package graph (including `go:embed` owners).
+It is a development aid, not part of the test run.
+
 ## How it is wired up
 
 - `scripts/affected-tests.mjs` — entry point: detection, selection, reporting,
@@ -121,6 +132,8 @@ git change detection (against real throwaway repositories, not mocks).
 - `scripts/affected/runner.mjs` — process execution.
 - `scripts/affected/manifest.json` — the dependency manifest.
 - `scripts/affected/tests.mjs`, `scripts/affected/changes.test.mjs` — unit tests.
+- `scripts/affected/audit.sh` — selection audit against an independent
+  computation of the expected package set.
 
 Requires Node and Go on `PATH`. The JS behavioural tests additionally need
 `npm install` (for `jsdom`), same as `npm run test:js`.
