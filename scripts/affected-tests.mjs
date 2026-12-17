@@ -43,6 +43,7 @@ import {
   findJsTests,
   listJsTestsInPackageJson,
   jsSourceCandidates,
+  hasJsTestScript,
 } from "./affected/deps.mjs";
 import { runJsTest, runGoTests } from "./affected/runner.mjs";
 
@@ -153,7 +154,7 @@ function classify(relPath) {
 /**
  * Select the JS tests affected by the change set.
  *
- * @returns {{ selected: string[], reasons: Map<string,string[]>, unmapped: string[], notInScript: string[], warnings: string[] }}
+ * @returns {{ selected: string[], reasons: Map<string,string[]>, causedBy: Map<string,Set<string>>, notInScript: string[], warnings: string[], problems: string[] }}
  */
 function selectJsTests(repoRoot, manifest, changedFiles) {
   const reasons = new Map();
@@ -161,11 +162,20 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   const warnings = [];
   const problems = [];
 
-  const note = (test, reason) => {
+  // The changed file that caused each test to be selected. Recorded
+  // structurally, so the per-file coverage check cannot drift from the
+  // selection it describes.
+  const causedBy = new Map();
+
+  const note = (test, reason, file) => {
     if (!reasons.has(test)) reasons.set(test, []);
     const list = reasons.get(test);
     if (!list.includes(reason)) list.push(reason);
     selected.add(test);
+    if (file) {
+      if (!causedBy.has(file)) causedBy.set(file, new Set());
+      causedBy.get(file).add(test);
+    }
   };
 
   // Only tests that `npm run test:js` actually runs are candidates.
@@ -174,10 +184,10 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   const notInScript = allTests.filter((t) => !runnable.has(t));
 
   // A test suite that exists but is not wired up must not look like "no
-  // test was affected". If the "test:js" script no longer names any test
-  // file -- because it was rewritten to a glob or a runner -- the tool
-  // cannot know what would run, and that is a configuration error.
-  if (allTests.length > 0 && runnable.size === 0) {
+  // test was affected". If the "test:js" script names no test file --
+  // because it was rewritten to a glob or a runner -- the tool cannot know
+  // what would run, and that is a configuration error.
+  if (runnable.size === 0 && (allTests.length > 0 || hasJsTestScript(repoRoot))) {
     problems.push(
       "the \"test:js\" script names no test file, so no JS test can be selected"
     );
@@ -186,7 +196,27 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   // A changed test file selects itself.
   for (const file of changedFiles) {
     if (file.endsWith(".test.js") && runnable.has(file)) {
-      note(file, "the test file itself changed");
+      note(file, "the test file itself changed", file);
+    }
+  }
+
+  // A change to the selector's own source selects the selector's own
+  // tests. These are not part of the "test:js" script -- they are the
+  // tool's unit tests -- but a regression in the selector must not ship
+  // green under the selector's own governance.
+  const toolTests = TOOL_TEST_FILES.filter((t) =>
+    fs.existsSync(path.join(repoRoot, t))
+  );
+  const toolChanged = changedFiles.filter((f) =>
+    matchesAny(compilePatterns(TOOL_PATHS), f)
+  );
+  if (toolChanged.length > 0) {
+    for (const test of toolTests) {
+      note(test, `selector changed: ${toolChanged.join(", ")}`);
+    }
+    for (const file of toolChanged) {
+      if (!causedBy.has(file)) causedBy.set(file, new Set());
+      for (const test of toolTests) causedBy.get(file).add(test);
     }
   }
 
@@ -199,6 +229,12 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     for (const test of runnable) {
       note(test, `test runner changed: ${escalateAll.join(", ")}`);
     }
+    // An escalation covers every file of its ecosystem, not just the one
+    // that triggered it.
+    for (const file of escalateAll) {
+      if (!causedBy.has(file)) causedBy.set(file, new Set());
+      for (const test of runnable) causedBy.get(file).add(test);
+    }
   }
 
   // Manifest-declared dependencies. A manifest entry for a test that is not
@@ -209,7 +245,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     const matchers = compilePatterns(spec.dependsOn);
     for (const file of changedFiles) {
       if (matchesAny(matchers, file)) {
-        note(test, `manifest: ${file}`);
+        note(test, `manifest: ${file}`, file);
         break;
       }
     }
@@ -238,7 +274,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     const matchers = compilePatterns(deps);
     for (const file of changedFiles) {
       if (matchesAny(matchers, file)) {
-        note(test, `auto-detected: ${file}`);
+        note(test, `auto-detected: ${file}`, file);
         break;
       }
     }
@@ -247,6 +283,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   return {
     selected: [...selected].sort(),
     reasons,
+    causedBy,
     notInScript,
     warnings,
     problems,
@@ -301,14 +338,28 @@ const SHARED_INFRA_GLOBS = [
 /**
  * Paths that change the selector itself.
  *
- * These are deliberately NOT escalated: the tool's own source is not part of
- * the application's test surface, and escalating on every edit to the tool
- * would make the tool useless while you are working on the tool. They are
- * reported as unmapped instead, so they are still visible.
+ * These are not escalated to the APPLICATION's tests: the tool's own source
+ * is not part of the application's test surface, and escalating on every
+ * edit to the tool would make the tool useless while you are working on
+ * it.
+ *
+ * They do select the tool's OWN tests (scripts/affected/tests.mjs and
+ * scripts/affected/changes.test.mjs), so a regression in the selector
+ * cannot ship green under the selector's own governance.
  */
 const TOOL_PATHS = [
   "scripts/affected-tests.mjs",
   "scripts/affected/**",
+];
+
+/**
+ * The selector's own test files. They are not part of the "test:js"
+ * script -- that script runs the application's behavioural tests -- but a
+ * change to the selector selects them.
+ */
+const TOOL_TEST_FILES = [
+  "scripts/affected/tests.mjs",
+  "scripts/affected/changes.test.mjs",
 ];
 
 /**
@@ -327,7 +378,7 @@ function sharedInfraEcosystem(filePath) {
 /**
  * Select the Go packages affected by the change set.
  */
-function selectGoPackages(graph, manifest, changedFiles) {
+function selectGoPackages(graph, manifest, changedFiles, status) {
   const reasons = new Map();
   const changedPkgs = new Set();
   const escalateAll = [];
@@ -359,7 +410,8 @@ function selectGoPackages(graph, manifest, changedFiles) {
     if (!file.endsWith(".go")) {
       // A go:embed asset is invisible to the import graph, but the
       // embedding package's test binary links the new bytes.
-      for (const embedder of embedOwnerPackages(graph, file)) {
+      const deleted = status.get(file) === "D";
+      for (const embedder of embedOwnerPackages(graph, file, { deleted })) {
         note(embedder, `embedded asset changed: ${file}`, file);
       }
       continue;
@@ -398,15 +450,11 @@ function selectGoPackages(graph, manifest, changedFiles) {
     }
   }
 
-  // A changed migration affects the store packages that embed them. The
-  // embed map already covers internal/store/sqlstore via `migrations`; this
-  // adds the api package, whose handlers read the schema.
-  for (const file of changedFiles) {
-    if (!file.startsWith("migrations/")) continue;
-    for (const pkg of graph.packages) {
-      if (pkg.endsWith("/api")) note(pkg, `migration changed: ${file}`, file);
-    }
-  }
+  // A changed migration affects the packages that embed them. The embed
+  // map covers the `migrations` package itself; the manifest's
+  // extraGoPackages edges add the packages whose handlers read the schema
+  // (internal/api, internal/store, internal/store/sqlstore). Declaring
+  // that in one place keeps it from drifting between two sources of truth.
 
   if (escalateAll.length > 0) {
     for (const pkg of graph.packages) {
@@ -444,13 +492,31 @@ function selectGoPackages(graph, manifest, changedFiles) {
  * claim that an unrelated file is covered just because something else
  * happened to select a test.
  */
-function findUnmapped(changedFiles, go, js, graph) {
+function findUnmapped(changedFiles, go, js, graph, status) {
   const unmapped = [];
   const toolFiles = [];
 
   // The packages each changed file caused to be selected, recorded by the
   // selection itself.
   const goCoveredBy = go.causedBy;
+
+  // A package that has no test files cannot cover anything: selecting it
+  // runs no test. Only the packages that actually have tests count, so a
+  // change to cmd/medialink/main.go -- which nothing imports and which has
+  // no tests of its own -- is reported rather than quietly credited.
+  const testBearing = new Set(
+    [...goCoveredBy.values()].flatMap((pkgs) =>
+      [...pkgs].filter((pkg) => graph.hasTests.has(pkg))
+    )
+  );
+  const coveredPackages = (file) => {
+    const caused = goCoveredBy.get(file);
+    if (!caused) return false;
+    for (const pkg of caused) {
+      if (graph.hasTests.has(pkg)) return true;
+    }
+    return false;
+  };
 
   for (const file of changedFiles) {
     const kind = classify(file);
@@ -480,6 +546,11 @@ function findUnmapped(changedFiles, go, js, graph) {
       if (!covered && kind === "go-source") {
         covered = ownerPackage(graph, file) !== null;
       }
+      // Selecting a package that has no tests runs no test, so it covers
+      // nothing. A change to such a package is reported instead.
+      if (covered && !coveredPackages(file)) {
+        covered = false;
+      }
     } else if (kind === "js-test") {
       covered = js.reasons.has(file);
     } else if (
@@ -489,9 +560,10 @@ function findUnmapped(changedFiles, go, js, graph) {
     ) {
       // Covered when a JS test was selected *because of this file*, or when
       // the file is embedded into a Go package selected because of it.
-      covered = js.reasons.has(file);
+      covered = js.causedBy.has(file);
       if (!covered) {
-        for (const embedder of embedOwnerPackages(graph, file)) {
+        const deleted = status.get(file) === "D";
+        for (const embedder of embedOwnerPackages(graph, file, { deleted })) {
           if (goCoveredBy.get(file)?.has(embedder)) {
             covered = true;
             break;
@@ -502,11 +574,12 @@ function findUnmapped(changedFiles, go, js, graph) {
       // package.json escalates the JS suite; nothing else is claimed.
       covered = true;
     } else {
-      // "other": compose files, deploy manifests, the e2e scripts, the
-      // Makefile, .gitignore. None of these has a known test mapping, and
-      // saying so is the point of this list -- a change that quietly has no
-      // test behind it must not look like a change that needed none.
-      covered = false;
+      // "other": compose files, deploy manifests, the e2e scripts, and the
+      // shared infrastructure files that escalate. A file that escalates
+      // IS covered -- the whole suite ran because of it. A file with no
+      // known mapping is not: a change that quietly has no test behind it
+      // must not look like a change that needed none.
+      covered = sharedInfraEcosystem(file) !== null;
     }
 
     if (!covered) unmapped.push({ file, kind });
@@ -527,6 +600,18 @@ async function main() {
   // ---- explicit full-suite opt-in -------------------------------------
   if (args.all) {
     const tests = listJsTestsInPackageJson(repoRoot);
+    const allTests = findJsTests(repoRoot);
+
+    // The same guard as the selection path: a "test:js" script that names
+    // no test file means the full suite would run ZERO JS tests and still
+    // exit 0. That is a broken runner, not a passing suite.
+    if (tests.length === 0 && (allTests.length > 0 || hasJsTestScript(repoRoot))) {
+      console.error(
+        `${C.red}[affected-tests]${C.reset} the "test:js" script names no test file, so the full suite would run no JS test.`
+      );
+      return 2;
+    }
+
     console.log(
       `${C.bold}[affected-tests]${C.reset} --all: the full suite — ${tests.length} JS test file(s) and every Go package.`
     );
@@ -591,7 +676,7 @@ async function main() {
     return 2;
   }
 
-  const go = selectGoPackages(graph, manifest, changed.files);
+  const go = selectGoPackages(graph, manifest, changed.files, changed.status);
   if (go.manifestProblems.length > 0) {
     console.error(`${C.red}[affected-tests]${C.reset} manifest problems:`);
     for (const p of go.manifestProblems) console.error(`  - ${p}`);
@@ -604,7 +689,7 @@ async function main() {
     return 2;
   }
   const goPatterns = toTestPatterns(packagesWithTests(graph, go.affected));
-  const { unmapped, toolFiles } = findUnmapped(changed.files, go, js, graph);
+  const { unmapped, toolFiles } = findUnmapped(changed.files, go, js, graph, changed.status);
 
   // ---- report the plan -------------------------------------------------
   console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since ${base}:`);

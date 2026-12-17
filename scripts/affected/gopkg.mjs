@@ -189,11 +189,18 @@ function parseJSONStream(text) {
     if (ch === "}") {
       depth -= 1;
       if (depth === 0 && start >= 0) {
+        // A chunk that does not parse is a problem, not something to skip:
+        // a dropped package erases its graph edges, and the selection
+        // silently narrows.
+        let parsed;
         try {
-          out.push(JSON.parse(text.slice(start, i + 1)));
-        } catch {
-          // Ignore malformed chunks; `go list` output should always parse.
+          parsed = JSON.parse(text.slice(start, i + 1));
+        } catch (err) {
+          throw new Error(
+            `could not parse the "go list" output: ${err.message}`
+          );
         }
+        out.push(parsed);
         start = -1;
       }
     }
@@ -243,12 +250,16 @@ export function resolvePackage(graph, name) {
 
   if (norm.startsWith(MODULE_PATH)) return null;
 
-  // Last resort: a trailing path that matches a package directory.
+  // Last resort: a trailing path that matches a package directory. When
+  // more than one directory ends that way the longest match wins, so the
+  // result does not depend on map iteration order.
   const suffix = "/" + norm;
+  let best = null;
   for (const [pkg, dir] of graph.dirOf) {
-    if (dir.endsWith(suffix)) return pkg;
+    if (!dir.endsWith(suffix)) continue;
+    if (best === null || dir.length > graph.dirOf.get(best).length) best = pkg;
   }
-  return null;
+  return best;
 }
 
 /**
@@ -261,13 +272,18 @@ export function resolvePackage(graph, name) {
  *
  * Returns a list because more than one package could embed the same file.
  */
-export function embedOwnerPackages(graph, relPath) {
+export function embedOwnerPackages(graph, relPath, { deleted = false } = {}) {
   const owners = new Set(graph.embedOwner.get(relPath) ?? []);
 
   // A deleted asset is no longer listed in EmbedFiles, because it no longer
   // matches the //go:embed pattern. Fall back to the directory it used to
   // live in: the package that embeds that directory still embeds it.
-  if (owners.size === 0) {
+  //
+  // The fallback is for DELETED files only. A file that still exists but
+  // is not embedded -- because the embed pattern excludes it -- must not be
+  // attributed to the embedder, or it would be credited with coverage it
+  // never had.
+  if (owners.size === 0 && deleted) {
     const slash = relPath.lastIndexOf("/");
     if (slash !== -1) {
       const dir = relPath.slice(0, slash);

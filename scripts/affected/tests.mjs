@@ -14,7 +14,7 @@ import path from "node:path";
 import os from "node:os";
 
 import { globToRegExp, compilePatterns, matchesAny } from "../affected/manifest.mjs";
-import { inferJsDeps, listJsTestsInPackageJson } from "../affected/deps.mjs";
+import { inferJsDeps, listJsTestsInPackageJson, findJsTests, hasJsTestScript } from "../affected/deps.mjs";
 import { loadManifest, validateManifest } from "../affected/manifest.mjs";
 
 let passed = 0;
@@ -254,6 +254,44 @@ test("listJsTestsInPackageJson tolerates a missing test:js script", () => {
   const dir = makeRepo({ "package.json": JSON.stringify({ scripts: {} }) });
   assert.deepEqual(listJsTestsInPackageJson(dir), []);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("listJsTestsInPackageJson finds a nested test path", () => {
+  const dir = makeRepo({
+    "package.json": JSON.stringify({
+      scripts: { "test:js": "node tests/unit/a.test.js && node tests/b.test.js" },
+    }),
+  });
+  assert.deepEqual(listJsTestsInPackageJson(dir), [
+    "tests/b.test.js",
+    "tests/unit/a.test.js",
+  ]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("findJsTests finds a test in a subdirectory", () => {
+  const dir = makeRepo({ "tests/unit/deep/a.test.js": "" });
+  assert.deepEqual(findJsTests(dir), ["tests/unit/deep/a.test.js"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("hasJsTestScript distinguishes no suite from an unreadable one", () => {
+  const withScript = makeRepo({
+    "package.json": JSON.stringify({ scripts: { "test:js": "node tests/a.test.js" } }),
+  });
+  assert.equal(hasJsTestScript(withScript), true);
+
+  const withoutScript = makeRepo({
+    "package.json": JSON.stringify({ scripts: { test: "go test ./..." } }),
+  });
+  assert.equal(hasJsTestScript(withoutScript), false);
+
+  const noPackage = makeRepo({});
+  assert.equal(hasJsTestScript(noPackage), false);
+
+  fs.rmSync(withScript, { recursive: true, force: true });
+  fs.rmSync(withoutScript, { recursive: true, force: true });
+  fs.rmSync(noPackage, { recursive: true, force: true });
 });
 
 // ---- the real manifest is healthy --------------------------------------

@@ -138,13 +138,40 @@ export function findJsTests(repoRoot) {
   const testsDir = path.join(repoRoot, "tests");
   if (!fs.existsSync(testsDir)) return [];
 
+  // Recursive: a test suite laid out in subdirectories is still a suite.
+  // A flat scan would miss it entirely, and the tool would then select no
+  // JS test while reporting nothing wrong.
   const out = [];
-  for (const entry of fs.readdirSync(testsDir, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync(testsDir, {
+    withFileTypes: true,
+    recursive: true,
+  })) {
     if (!entry.isFile()) continue;
     if (!entry.name.endsWith(".test.js")) continue;
-    out.push(`tests/${entry.name}`);
+    const full = path.join(entry.parentPath ?? entry.path, entry.name);
+    const rel = path.relative(repoRoot, full).split(path.sep).join("/");
+    out.push(rel);
   }
   return out.sort();
+}
+
+/**
+ * True when package.json defines a "test:js" script at all.
+ *
+ * Distinguishes "there is no JS suite" from "the JS suite is wired up in a
+ * way the tool cannot read". The first is fine; the second is a
+ * configuration error.
+ */
+export function hasJsTestScript(repoRoot) {
+  const pkgPath = path.join(repoRoot, "package.json");
+  if (!fs.existsSync(pkgPath)) return false;
+
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    return typeof pkg.scripts?.["test:js"] === "string";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -165,7 +192,9 @@ export function listJsTestsInPackageJson(repoRoot) {
   }
 
   const script = pkg.scripts?.["test:js"] ?? "";
-  const matches = script.match(/tests\/[\w.-]+\.test\.js/g);
+  // The path may be nested (tests/unit/foo.test.js), so the directory part
+  // is matched too.
+  const matches = script.match(/tests\/(?:[\w.-]+\/)*[\w.-]+\.test\.js/g);
   if (!matches) return [];
   return [...new Set(matches)].sort();
 }
