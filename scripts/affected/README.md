@@ -150,7 +150,7 @@ is not a reason to refuse to run the tests.
 ## The tool's own tests
 
 ```sh
-npm run test:affected:unit
+npm run test:affected:unit    # or: make test-affected-unit
 ```
 
 These cover glob matching, manifest validation, dependency inference and the
@@ -159,7 +159,7 @@ git change detection (against real throwaway repositories, not mocks).
 There is also an audit script that checks the *selection* itself:
 
 ```sh
-bash scripts/affected/audit.sh
+bash scripts/affected/audit.sh   # included in make test-affected-unit
 ```
 
 It has two stages:
@@ -172,6 +172,12 @@ It has two stages:
    dependency inference. This stage walks the whole source tree rather than
    the tool's own candidate list, so it fails when the inference breaks
    instead of failing with it.
+
+The measurement is taken against a snapshot of the working tree taken before
+the marker is added, so exactly one file's effect is observed — otherwise a
+pending edit to an escalated file (the `Makefile`, say) would make every
+case look wrong. Your branch, index and working tree are left as they were
+found.
 
 It is a development aid, not part of the test run.
 
