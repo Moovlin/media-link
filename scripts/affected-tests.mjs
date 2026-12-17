@@ -333,10 +333,19 @@ function selectGoPackages(graph, manifest, changedFiles) {
   const escalateAll = [];
   const manifestProblems = [];
 
-  const note = (pkg, reason) => {
+  // The changed file that caused each package to be selected. This is
+  // tracked structurally rather than parsed back out of the reason strings,
+  // so the per-file coverage check cannot drift from the selection.
+  const causedBy = new Map();
+
+  const note = (pkg, reason, file) => {
     if (!reasons.has(pkg)) reasons.set(pkg, new Set());
     reasons.get(pkg).add(reason);
     changedPkgs.add(pkg);
+    if (file) {
+      if (!causedBy.has(file)) causedBy.set(file, new Set());
+      causedBy.get(file).add(pkg);
+    }
   };
 
   for (const file of changedFiles) {
@@ -351,7 +360,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
       // A go:embed asset is invisible to the import graph, but the
       // embedding package's test binary links the new bytes.
       for (const embedder of embedOwnerPackages(graph, file)) {
-        note(embedder, `embedded asset changed: ${file}`);
+        note(embedder, `embedded asset changed: ${file}`, file);
       }
       continue;
     }
@@ -359,12 +368,12 @@ function selectGoPackages(graph, manifest, changedFiles) {
     // A changed test file selects its own package.
     if (file.endsWith("_test.go")) {
       const pkg = ownerPackage(graph, file);
-      if (pkg) note(pkg, `test file changed: ${file}`);
+      if (pkg) note(pkg, `test file changed: ${file}`, file);
       continue;
     }
 
     const pkg = ownerPackage(graph, file);
-    if (pkg) note(pkg, `source changed: ${file}`);
+    if (pkg) note(pkg, `source changed: ${file}`, file);
   }
 
   // Manifest-declared extra edges: a changed path can pull in a package that
@@ -383,7 +392,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
     const matchers = compilePatterns(deps);
     for (const file of changedFiles) {
       if (matchesAny(matchers, file)) {
-        note(pkg, `manifest edge: ${file}`);
+        note(pkg, `manifest edge: ${file}`, file);
         break;
       }
     }
@@ -395,7 +404,7 @@ function selectGoPackages(graph, manifest, changedFiles) {
   for (const file of changedFiles) {
     if (!file.startsWith("migrations/")) continue;
     for (const pkg of graph.packages) {
-      if (pkg.endsWith("/api")) note(pkg, `migration changed: ${file}`);
+      if (pkg.endsWith("/api")) note(pkg, `migration changed: ${file}`, file);
     }
   }
 
@@ -403,10 +412,19 @@ function selectGoPackages(graph, manifest, changedFiles) {
     for (const pkg of graph.packages) {
       note(pkg, `dependency manifest changed: ${escalateAll.join(", ")}`);
     }
+    // An escalation covers every file of its ecosystem, not just the file
+    // that triggered it: a go.mod change moves every dependency, so every
+    // Go file in the tree is affected by it.
+    for (const file of escalateAll) {
+      for (const pkg of graph.packages) {
+        if (!causedBy.has(file)) causedBy.set(file, new Set());
+        causedBy.get(file).add(pkg);
+      }
+    }
   }
 
   const affected = affectedPackages(graph, changedPkgs);
-  return { affected, changedPkgs, reasons, escalateAll, manifestProblems };
+  return { affected, changedPkgs, reasons, escalateAll, manifestProblems, causedBy };
 }
 
 /**
@@ -430,17 +448,9 @@ function findUnmapped(changedFiles, go, js, graph) {
   const unmapped = [];
   const toolFiles = [];
 
-  // The files that caused each Go package to be selected.
-  const goCoveredBy = new Map();
-  for (const [pkg, reasons] of go.reasons) {
-    for (const reason of reasons) {
-      const match = reason.match(/(?:source|test file|embedded asset|manifest edge|migration|dependency manifest) changed: (.+)$/);
-      if (!match) continue;
-      const file = match[1];
-      if (!goCoveredBy.has(file)) goCoveredBy.set(file, new Set());
-      goCoveredBy.get(file).add(pkg);
-    }
-  }
+  // The packages each changed file caused to be selected, recorded by the
+  // selection itself.
+  const goCoveredBy = go.causedBy;
 
   for (const file of changedFiles) {
     const kind = classify(file);
