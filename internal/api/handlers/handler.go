@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/media-link/media-link/internal/clientip"
 	"github.com/media-link/media-link/internal/config"
 	"github.com/media-link/media-link/internal/httpx"
 	"github.com/media-link/media-link/internal/metadata"
@@ -35,17 +36,19 @@ type Handler struct {
 	limiter   *rateLimiter
 	oidc      *oidc.Client
 	refresher Refresher
+	resolver  *clientip.Resolver
 }
 
 // New creates a Handler.
 func New(st store.Store, fetcher metadata.Fetcher, cfg *config.Config, logger *slog.Logger, oidcClient *oidc.Client) *Handler {
 	return &Handler{
-		store:   st,
-		fetcher: fetcher,
-		cfg:     cfg,
-		logger:  logger,
-		limiter: newRateLimiter(cfg.MetadataRateLimitPerMinute),
-		oidc:    oidcClient,
+		store:    st,
+		fetcher:  fetcher,
+		cfg:      cfg,
+		logger:   logger,
+		limiter:  newRateLimiter(cfg.MetadataRateLimitPerMinute),
+		oidc:     oidcClient,
+		resolver: clientip.New(cfg.TrustedProxies),
 	}
 }
 

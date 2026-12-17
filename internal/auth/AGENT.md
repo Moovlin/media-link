@@ -21,7 +21,10 @@ credential mechanism.
   the sign-in page and OIDC endpoints). `PageAuth` attaches a principal to
   server-rendered pages and redirects anonymous visitors to the sign-in page
   with a `?redirect=` return URL; the sign-in page stays outside it so a token
-  stored in the browser can still be entered. `CSRF` rejects unsafe methods
+  stored in the browser can still be entered. Rejected requests are logged by
+  `logAuthFailure` at WARN with `event=auth_failure`, `reason`, `ip`,
+  `peer_ip`, `xff_trusted` and `user_agent`, so credential probing is
+  visible with the caller's address. `CSRF` rejects unsafe methods
   that carry the OIDC cookie unless `Origin`/`Referer`/`Sec-Fetch-Site` match
   the request origin;
   token-only API clients are unaffected.

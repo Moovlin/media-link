@@ -13,6 +13,9 @@ Postgres. No JS build step: templates and assets are embedded with `go:embed`.
 - `internal/model/` — domain types shared by all layers.
 - `internal/auth/` — principal, token generation/hashing, auth middleware
   (token, OIDC session cookie, trusted proxy), optional auth and CSRF guard.
+- `internal/clientip/` — request IP resolution for audit logs: the socket peer,
+  the raw `X-Forwarded-For` chain and the attributed client address, with
+  forwarded headers believed only for trusted proxies.
 - `internal/oidc/` — OIDC authorization-code client with PKCE, ID token
   verification and userinfo/end-session helpers.
 - `internal/store/` — `Store` interface, migrations, SQL dialects; backends in

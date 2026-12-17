@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -234,20 +233,8 @@ func appOrigin(r *http.Request) string {
 }
 
 func (o *OIDCHandlers) audit(r *http.Request, event, outcome string, extra ...any) {
-	args := []any{"event", event, "outcome", outcome, "ip", clientIP(r)}
+	args := []any{"event", event, "outcome", outcome}
+	args = append(args, o.h.resolver.AuthAuditAttrs(r)...)
 	args = append(args, extra...)
 	o.h.logger.Info("auth", args...)
-}
-
-func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
-			return first
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

@@ -472,6 +472,71 @@ docker compose up -d --build
 
 The same works with discrete `MEDIALINK_PG_HOST` / `PG_DATABASE` / `PG_USER` / `PG_PASSWORD` variables. TLS is required by default; set `sslmode=disable` only for a trusted local network.
 
+## Logging and audit trail
+
+Media Link logs one structured line per request (and per authentication
+event) so that traffic can be audited and investigated after the fact. Set
+`MEDIALINK_LOG_FORMAT=json` to emit machine-readable records for a log
+collector; the default `text` format uses `key=value` pairs.
+
+### Per-request fields
+
+Every request line carries the following:
+
+| Field | Meaning |
+|---|---|
+| `method`, `path`, `status`, `duration_ms` | The request and its outcome |
+| `request_id` | Correlation id for the request (see below) |
+| `peer_ip` | Address of the machine that opened the connection |
+| `client_ip` | The address the request is attributed to |
+| `xff_trusted` | Whether the forwarded header was believed |
+| `xff` | Raw `X-Forwarded-For` chain (when present) |
+| `user_agent` | `User-Agent` header (when present) |
+| `referer`, `origin` | `Referer` / `Origin` headers (when present) |
+
+`/healthz` and `/readyz` are not logged, and successful polls of
+`/api/v1/changes` are logged at `debug` so they do not bury the log.
+
+A rejected request (401 or 403) is logged at `warn` and a server error at
+`error`; everything else is logged at `info`.
+
+### Request IDs
+
+Every request gets a correlation id. If the client sends an `X-Request-Id`
+header it is reused verbatim, otherwise one is generated and returned in the
+`X-Request-Id` response header. Put the id in your own log lines to join
+them to the request record.
+
+### Which IP is logged
+
+`X-Forwarded-For` is set by the client and can be forged, so it is only
+trusted when the connection itself comes from a proxy you control:
+
+- **`peer_ip`** is the socket address of the connection. It cannot be forged
+  by the client, but behind a reverse proxy it is the proxy's address.
+- **`xff`** is the raw `X-Forwarded-For` header, recorded verbatim. A
+  spoofed value is therefore visible in the log rather than silently
+  believed.
+- **`client_ip`** is the address the request is attributed to: the first
+  entry of the forwarded chain when the peer is a trusted proxy, and the peer
+  address otherwise.
+- **`xff_trusted`** says which of the two applied — `true` when the peer is
+  in `MEDIALINK_TRUSTED_PROXIES`, `false` otherwise.
+
+Set `MEDIALINK_TRUSTED_PROXIES` to the CIDR of your reverse proxy (for
+example `172.16.0.0/12` for Docker, or the Cloudflare tunnel subnet) so that
+`client_ip` reflects the real caller. When the list is empty, forwarded
+headers are recorded but never believed.
+
+### Authentication events
+
+Sign-in activity is logged separately as an `auth` event with `event`
+(`oidc_login`, `oidc_callback`, `oidc_logout`), `outcome` and the same
+network fields as the request log. Rejected authentication attempts are
+logged at `warn` with `event=auth_failure` and a `reason`
+(`missing_credentials`, `invalid_credentials`), so repeated failures from one
+address — the signature of credential probing — are easy to spot.
+
 ## Cloudflare Tunnel and Pocket ID
 
 Auth is a middleware chain over an `auth.Principal`, so handlers never depend on
@@ -704,6 +769,7 @@ compose.dev.yaml down -v` to also delete the dev database).
 cmd/medialink/            CLI entrypoint
 internal/api/             Router, handlers, request DTOs
 internal/auth/            Principal, tokens, middleware
+internal/clientip/        Request IP resolution (peer, forwarded chain, trusted proxies)
 internal/config/          Env parsing and DSN assembly
 internal/feed/            RSS/Atom parser, conditional-GET fetcher and poll loop
 internal/metadata/        Fetcher, OpenGraph parser, YouTube oEmbed, SSRF checks

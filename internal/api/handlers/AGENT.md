@@ -31,7 +31,10 @@ fetcher, config and logger; `New()` constructs it.
 - `oidc.go` — `OIDCHandlers`: `Login` (state, nonce, PKCE, sanitized return
   cookie), `Callback` (state exchange, ID token + nonce verification, userinfo,
   session creation, cookie), `Logout` (session deletion, provider end-session
-  redirect). Logs structured auth audit events with outcome and client IP.
+  redirect). Logs structured auth audit events with outcome and the network
+  identity of the caller (`ip`, `peer_ip`, `xff`, `xff_trusted`, `user_agent`),
+  resolved through `clientip.Resolver` so a forged `X-Forwarded-For` is
+  recorded rather than believed.
 - `me.go` — returns the authenticated principal (`subject`, `source`, `scopes`)
   from the request context.
 
