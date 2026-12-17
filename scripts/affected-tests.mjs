@@ -159,6 +159,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   const reasons = new Map();
   const selected = new Set();
   const warnings = [];
+  const problems = [];
 
   const note = (test, reason) => {
     if (!reasons.has(test)) reasons.set(test, []);
@@ -171,6 +172,16 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
   const runnable = new Set(listJsTestsInPackageJson(repoRoot));
   const allTests = findJsTests(repoRoot);
   const notInScript = allTests.filter((t) => !runnable.has(t));
+
+  // A test suite that exists but is not wired up must not look like "no
+  // test was affected". If the "test:js" script no longer names any test
+  // file -- because it was rewritten to a glob or a runner -- the tool
+  // cannot know what would run, and that is a configuration error.
+  if (allTests.length > 0 && runnable.size === 0) {
+    problems.push(
+      "the \"test:js\" script names no test file, so no JS test can be selected"
+    );
+  }
 
   // A changed test file selects itself.
   for (const file of changedFiles) {
@@ -189,8 +200,11 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     }
   }
 
-  // Manifest-declared dependencies.
+  // Manifest-declared dependencies. A manifest entry for a test that is not
+  // in the "test:js" script is a stale entry: that test never runs, so
+  // selecting it would contradict the runnable set.
   for (const [test, spec] of Object.entries(manifest.jsTests)) {
+    if (!runnable.has(test)) continue;
     const matchers = compilePatterns(spec.dependsOn);
     for (const file of changedFiles) {
       if (matchesAny(matchers, file)) {
@@ -234,6 +248,7 @@ function selectJsTests(repoRoot, manifest, changedFiles) {
     reasons,
     notInScript,
     warnings,
+    problems,
   };
 }
 
@@ -434,8 +449,8 @@ function findUnmapped(changedFiles, go, js, graph) {
       continue;
     }
 
-    // Documentation and tooling changes carry no test obligation.
-    if (kind === "docs" || kind === "npm" || kind === "other") continue;
+    // Documentation carries no test obligation.
+    if (kind === "docs") continue;
 
     let covered = false;
 
@@ -469,6 +484,15 @@ function findUnmapped(changedFiles, go, js, graph) {
           }
         }
       }
+    } else if (kind === "npm") {
+      // package.json escalates the JS suite; nothing else is claimed.
+      covered = true;
+    } else {
+      // "other": compose files, deploy manifests, the e2e scripts, the
+      // Makefile, .gitignore. None of these has a known test mapping, and
+      // saying so is the point of this list -- a change that quietly has no
+      // test behind it must not look like a change that needed none.
+      covered = false;
     }
 
     if (!covered) unmapped.push({ file, kind });
@@ -502,10 +526,13 @@ async function main() {
 
     const goCode = (await runGoTests(["./..."], repoRoot)).code;
     let jsCode = 0;
+    let toolError = false;
     for (const test of tests) {
       const result = await runJsTest(test, repoRoot);
-      if (result.code !== 0) jsCode = result.code;
+      if (result.spawnFailed) toolError = true;
+      else if (result.code !== 0) jsCode = result.code;
     }
+    if (toolError) return 2;
     return goCode !== 0 || jsCode !== 0 ? 1 : 0;
   }
 
@@ -557,6 +584,11 @@ async function main() {
     return 2;
   }
   const js = selectJsTests(repoRoot, manifest, changed.files);
+  if (js.problems.length > 0) {
+    console.error(`${C.red}[affected-tests]${C.reset} configuration problems:`);
+    for (const p of js.problems) console.error(`  - ${p}`);
+    return 2;
+  }
   const goPatterns = toTestPatterns(packagesWithTests(graph, go.affected));
   const { unmapped, toolFiles } = findUnmapped(changed.files, go, js, graph);
 
@@ -640,11 +672,13 @@ async function main() {
   console.log(`\n${C.bold}[affected-tests]${C.reset} running selection...`);
 
   let failed = false;
+  let toolError = false;
 
   if (goPatterns.length > 0) {
     console.log(`\n${C.bold}--- go test ${goPatterns.join(" ")} ---${C.reset}`);
     const result = await runGoTests(goPatterns, repoRoot);
-    if (result.code !== 0) failed = true;
+    if (result.spawnFailed) toolError = true;
+    else if (result.code !== 0) failed = true;
   }
 
   if (js.selected.length > 0) {
@@ -652,8 +686,16 @@ async function main() {
     for (const test of js.selected) {
       console.log(`${C.dim}-> ${test}${C.reset}`);
       const result = await runJsTest(test, repoRoot);
-      if (result.code !== 0) failed = true;
+      if (result.spawnFailed) toolError = true;
+      else if (result.code !== 0) failed = true;
     }
+  }
+
+  if (toolError) {
+    console.error(
+      `\n${C.red}[affected-tests]${C.reset} a test command could not be started — this is a tool error, not a test failure.`
+    );
+    return 2;
   }
 
   if (failed) {

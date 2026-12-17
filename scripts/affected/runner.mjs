@@ -22,13 +22,25 @@ export function run(command, args, { cwd, env, label }) {
       stdio: "inherit",
     });
 
+    let spawnFailed = false;
+
     child.on("error", (err) => {
-      process.stderr.write(`\n[affected-tests] failed to spawn ${command}: ${err.message}\n`);
-      resolve({ code: 127, label: label ?? command });
+      // The command could not be started at all -- a missing binary, a bad
+      // path. That is a tool error, not a failing test, and the caller
+      // distinguishes the two.
+      spawnFailed = true;
+      process.stderr.write(
+        `\n[affected-tests] failed to start ${command}: ${err.message}\n`
+      );
+      resolve({ code: 127, label: label ?? command, spawnFailed: true });
     });
 
     child.on("close", (code) => {
-      resolve({ code: code ?? 1, label: label ?? command });
+      resolve({
+        code: code ?? 1,
+        label: label ?? command,
+        spawnFailed,
+      });
     });
   });
 }

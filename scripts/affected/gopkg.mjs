@@ -208,6 +208,13 @@ function parseJSONStream(text) {
 export function ownerPackage(graph, relPath) {
   let best = null;
   for (const [pkg, dir] of graph.dirOf) {
+    // The module root is "."; its files are at the top level.
+    if (dir === ".") {
+      if (!relPath.includes("/")) {
+        if (!best || graph.dirOf.get(best) === ".") best = pkg;
+      }
+      continue;
+    }
     if (relPath === dir) return pkg;
     if (!relPath.startsWith(dir + "/")) continue;
     // Deepest (longest) matching directory wins.

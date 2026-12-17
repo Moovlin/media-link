@@ -172,6 +172,7 @@ test("validateManifest ignores glob patterns as paths", () => {
 
 test("inferJsDeps finds a path written as separate join segments", () => {
   const dir = makeRepo({
+    "internal/web/web/static/js/app.js": "",
     "tests/t.test.js": `
       const APP_JS = fs.readFileSync(
         path.join(__dirname, "..", "internal", "web", "web", "static", "js", "app.js"),
@@ -186,6 +187,7 @@ test("inferJsDeps finds a path written as separate join segments", () => {
 
 test("inferJsDeps finds a path referenced as a full literal", () => {
   const dir = makeRepo({
+    "internal/web/web/static/js/api.js": "",
     "tests/t.test.js": `
       const API_JS = fs.readFileSync(
         path.join(__dirname, "..", "internal/web/web/static/js/api.js"), "utf8");
@@ -193,6 +195,22 @@ test("inferJsDeps finds a path referenced as a full literal", () => {
   });
   const deps = inferJsDeps(dir, "tests/t.test.js");
   assert.deepEqual(deps.files, ["internal/web/web/static/js/api.js"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("inferJsDeps finds a source file that is not on any hardcoded list", () => {
+  // The candidate list is discovered from the tree, so a file added later
+  // is visible to inference without touching the tool.
+  const dir = makeRepo({
+    "internal/web/web/static/js/new-widget.js": "",
+    "tests/t.test.js": `
+      const W = fs.readFileSync(
+        path.join(__dirname, "..", "internal", "web", "web", "static", "js", "new-widget.js"),
+        "utf8");
+    `,
+  });
+  const deps = inferJsDeps(dir, "tests/t.test.js");
+  assert.deepEqual(deps.files, ["internal/web/web/static/js/new-widget.js"]);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

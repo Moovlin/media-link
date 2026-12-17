@@ -14,6 +14,8 @@ mkdir -p "$TMP"
 FILES=(
   internal/model/model.go
   internal/store/sqlstore/store.go
+  internal/store/sqlite/sqlite.go
+  internal/store/opener/open.go
   internal/api/handlers/tags.go
   internal/auth/middleware.go
   internal/config/config.go
@@ -55,7 +57,8 @@ while i < len(s):
     d,i = dec.raw_decode(s,i)
     for e in (d.get('EmbedFiles') or []):
         if os.path.relpath(os.path.join(d['Dir'], e), root) == rel:
-            found=d['ImportPath']
+            # Every embedder counts, not just the last one.
+            found=d['ImportPath'] if not found else found+' '+d['ImportPath']
 print(found or '')
 PY
 )
@@ -64,17 +67,27 @@ PY
   if [ -n "$pkg" ]; then
     rev=$(python3 - "$pkg" "$TMP/graph.json" <<'PY'
 import json,sys
-target=sys.argv[1]
+# The target may be several packages (a file embedded by more than one).
+targets=sys.argv[1].split()
 dec=json.JSONDecoder(); s=open(sys.argv[2]).read(); pkgs=[]; i=0
 while i < len(s):
     while i < len(s) and s[i] in ' \n\t': i+=1
     if i>=len(s): break
     d,i = dec.raw_decode(s,i); pkgs.append(d)
 MOD='github.com/media-link/media-link/'
-imp={p['ImportPath']: [x for x in (p.get('Deps') or []) if x.startswith(MOD)] for p in pkgs}
+# Test-only imports count as edges too: a package's _test.go files can
+# import a package the library never imports, and a change to that package
+# changes the test binary.
+def deps_of(p):
+    out=set(x for x in (p.get('Deps') or []) if x.startswith(MOD))
+    out |= set(x for x in (p.get('TestImports') or []) if x.startswith(MOD))
+    out |= set(x for x in (p.get('XTestImports') or []) if x.startswith(MOD))
+    out.discard(p['ImportPath'])
+    return out
+imp={p['ImportPath']: deps_of(p) for p in pkgs}
 tests={p['ImportPath'] for p in pkgs
        if (p.get('TestGoFiles') or []) or (p.get('XTestGoFiles') or [])}
-rev={target}
+rev=set(targets)
 changed=True
 while changed:
     changed=False
