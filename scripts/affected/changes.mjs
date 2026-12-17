@@ -1,0 +1,124 @@
+/**
+ * Change detection: which files in the working tree differ from HEAD.
+ *
+ * Baseline is the working tree vs HEAD (staged + unstaged + untracked), as
+ * agreed: this is the thing you are actively editing right now.
+ */
+import { execFileSync } from "node:child_process";
+
+/** Run git in `cwd` and return trimmed stdout, or "" when git fails. */
+function git(args, { allowFail = false, cwd } = {}) {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
+    }).trim();
+  } catch (err) {
+    if (allowFail) return "";
+    throw new Error(`git ${args.join(" ")} failed: ${err.message}`);
+  }
+}
+
+/**
+ * True when the path is ignored by git (build output, node_modules, data/...).
+ * Untracked-but-ignored files never show up in the change list anyway; this
+ * guards the case where a file is tracked but later matches an ignore rule.
+ */
+function isIgnored(repoRoot, relPath) {
+  try {
+    // `git check-ignore` exits 0 when the path is ignored, 1 when not.
+    execFileSync("git", ["check-ignore", "-q", relPath], {
+      cwd: repoRoot,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * List the files changed in the working tree relative to HEAD.
+ *
+ * @returns {{ files: string[], status: Map<string,string> }}
+ *   `files` are repo-relative POSIX paths; `status` maps path -> git status
+ *   code (M, A, D, R, ? for untracked).
+ */
+export function detectChanges(repoRoot) {
+  const status = new Map();
+  const opts = { cwd: repoRoot };
+
+  // An unborn HEAD (a fresh repo with no commits) has nothing to diff
+  // against; every tracked file is "changed". `git diff HEAD` fails there,
+  // so fall back to listing the index.
+  const hasHead = git(["rev-parse", "--verify", "HEAD"], {
+    allowFail: true,
+    ...opts,
+  });
+  const unborn = hasHead === "";
+
+  // Tracked modifications, additions, deletions and renames. --name-status
+  // gives us the code per path; renames come as "R100<old>\t<new>".
+  const nameStatus = unborn
+    ? ""
+    : git(["diff", "--name-status", "-z", "HEAD"], {
+        allowFail: true,
+        ...opts,
+      });
+  if (nameStatus) {
+    // With -z the stream is a sequence of NUL-separated fields:
+    //   status \0 path \0 [status \0 path \0 ...]
+    // For a rename it is:  R100 \0 oldpath \0 newpath \0
+    const fields = nameStatus.split("\0").filter((f) => f !== "");
+    for (let i = 0; i < fields.length; ) {
+      const code = fields[i];
+      if (code.startsWith("R") || code.startsWith("C")) {
+        // Rename/copy: old path then new path.
+        const oldPath = fields[i + 1];
+        const newPath = fields[i + 2];
+        i += 3;
+        if (oldPath) status.set(oldPath, "D");
+        if (newPath) status.set(newPath, "A");
+        continue;
+      }
+      const filePath = fields[i + 1];
+      i += 2;
+      if (!filePath) continue;
+      status.set(filePath, code[0]);
+    }
+  }
+
+  // Untracked (but not ignored) files. --others --exclude-standard already
+  // respects .gitignore; the check-ignore sweep below is belt-and-braces.
+  const untracked = git(
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    { allowFail: true, ...opts }
+  );
+  if (untracked) {
+    for (const filePath of untracked.split("\0")) {
+      if (filePath && !status.has(filePath)) status.set(filePath, "?");
+    }
+  }
+
+  // An unborn HEAD means there is no baseline: everything in the index is
+  // new. Treat the whole tree as changed.
+  if (unborn) {
+    const tracked = git(["ls-files", "-z"], { allowFail: true, ...opts });
+    if (tracked) {
+      for (const filePath of tracked.split("\0")) {
+        if (filePath && !status.has(filePath)) status.set(filePath, "A");
+      }
+    }
+  }
+
+  const files = [];
+  for (const [path, code] of status) {
+    if (isIgnored(repoRoot, path)) continue;
+    files.push(path);
+  }
+
+  files.sort();
+  return { files, status };
+}

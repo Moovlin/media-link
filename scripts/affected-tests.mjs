@@ -1,0 +1,524 @@
+#!/usr/bin/env node
+/**
+ * affected-tests — run only the tests affected by the current changes.
+ *
+ * Baseline: the working tree versus HEAD (staged, unstaged and untracked
+ * files). Selection is package-level for Go and file-level for the JS
+ * behavioural suite.
+ *
+ * Usage:
+ *   node scripts/affected-tests.mjs            # detect and run affected tests
+ *   node scripts/affected-tests.mjs --dry-run  # print the selection, run nothing
+ *   node scripts/affected-tests.mjs --all      # run everything (explicit opt-in)
+ *   node scripts/affected-tests.mjs --explain  # print the plan and why
+ *
+ * Exit codes:
+ *   0  all selected tests passed, or there was nothing to do
+ *   1  a selected test failed
+ *   2  the selection could not be computed (bad manifest, git/go failure)
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { detectChanges } from "./affected/changes.mjs";
+import {
+  buildPackageGraph,
+  ownerPackage,
+  embedOwnerPackage,
+  affectedPackages,
+  packagesWithTests,
+  toTestPatterns,
+} from "./affected/gopkg.mjs";
+import {
+  compilePatterns,
+  matchesAny,
+  loadManifest,
+  validateManifest,
+} from "./affected/manifest.mjs";
+import {
+  inferJsDeps,
+  findJsTests,
+  listJsTestsInPackageJson,
+} from "./affected/deps.mjs";
+import { runJsTest, runGoTests } from "./affected/runner.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..");
+
+const C = {
+  reset: "[0m",
+  bold: "[1m",
+  dim: "[2m",
+  red: "[31m",
+  green: "[32m",
+  yellow: "[33m",
+  cyan: "[36m",
+};
+
+function parseArgs(argv) {
+  const args = {
+    dryRun: false,
+    all: false,
+    explain: false,
+    strict: false,
+    base: null,
+  };
+  for (const raw of argv) {
+    if (raw === "--dry-run" || raw === "-n") args.dryRun = true;
+    else if (raw === "--all") args.all = true;
+    else if (raw === "--explain") args.explain = true;
+    else if (raw === "--strict") args.strict = true;
+    else if (raw.startsWith("--base=")) args.base = raw.slice("--base=".length);
+    else if (raw === "--help" || raw === "-h") args.help = true;
+    else {
+      console.error(`unknown argument: ${raw}`);
+      args.help = true;
+    }
+  }
+  return args;
+}
+
+function usage() {
+  console.log(`affected-tests — run only the tests affected by the current changes
+
+Usage:
+  node scripts/affected-tests.mjs [options]
+
+Options:
+  -n, --dry-run     print what would run, run nothing
+      --all         run the full suite (explicit opt-in; not the default)
+      --explain     print the selection plan with the reason for each choice
+      --strict      exit 2 when a changed file has no known test mapping
+      --base=REF    compare against REF instead of HEAD
+  -h, --help        show this help
+
+Exit codes:
+  0  the selected tests passed (or there was nothing to do)
+  1  a selected test failed
+  2  the tool could not compute a selection, or --strict found unmapped files
+`);
+}
+
+/**
+ * Classify a changed path so we can report on it.
+ */
+function classify(relPath) {
+  if (relPath.endsWith("_test.go")) return "go-test";
+  if (relPath.endsWith(".go")) return "go-source";
+  if (relPath.endsWith(".test.js")) return "js-test";
+  if (relPath.startsWith("internal/web/web/static/js/")) return "js-source";
+  if (relPath.startsWith("internal/web/web/static/css/")) return "css-source";
+  if (relPath.startsWith("internal/web/web/templates/")) return "template";
+  if (relPath.startsWith("migrations/")) return "migration";
+  if (relPath.startsWith("docs/") || relPath.endsWith(".md")) return "docs";
+  if (relPath === "go.mod" || relPath === "go.sum") return "gomod";
+  if (relPath === "package.json" || relPath === "package-lock.json") return "npm";
+  return "other";
+}
+
+/**
+ * Select the JS tests affected by the change set.
+ *
+ * @returns {{ selected: string[], reasons: Map<string,string[]>, unmapped: string[], notInScript: string[], warnings: string[] }}
+ */
+function selectJsTests(repoRoot, manifest, changedFiles) {
+  const reasons = new Map();
+  const selected = new Set();
+  const warnings = [];
+
+  const note = (test, reason) => {
+    if (!reasons.has(test)) reasons.set(test, []);
+    const list = reasons.get(test);
+    if (!list.includes(reason)) list.push(reason);
+    selected.add(test);
+  };
+
+  // Only tests that `npm run test:js` actually runs are candidates.
+  const runnable = new Set(listJsTestsInPackageJson(repoRoot));
+  const allTests = findJsTests(repoRoot);
+  const notInScript = allTests.filter((t) => !runnable.has(t));
+
+  // A changed test file selects itself.
+  for (const file of changedFiles) {
+    if (file.endsWith(".test.js") && runnable.has(file)) {
+      note(file, "the test file itself changed");
+    }
+  }
+
+  // Shared JS infrastructure escalates to every JS test.
+  const escalateAll = changedFiles.filter(
+    (f) => SHARED_INFRA[f] === "js"
+  );
+  if (escalateAll.length > 0) {
+    for (const test of runnable) {
+      note(test, `test runner changed: ${escalateAll.join(", ")}`);
+    }
+  }
+
+  // Manifest-declared dependencies.
+  for (const [test, spec] of Object.entries(manifest.jsTests)) {
+    const matchers = compilePatterns(spec.dependsOn);
+    for (const file of changedFiles) {
+      if (matchesAny(matchers, file)) {
+        note(test, `manifest: ${file}`);
+        break;
+      }
+    }
+  }
+
+  // Auto-inferred dependencies.
+  for (const test of runnable) {
+    const { files, templates } = inferJsDeps(repoRoot, test);
+    const deps = [...files, ...templates];
+    if (deps.length === 0) {
+      // A test that reads no source file yields no dependency. That is
+      // almost certainly a broken inference rule rather than a test with no
+      // dependencies — treat it as "depends on everything" so the failure
+      // mode is a redundant test run, never a silently skipped one.
+      if (readsSourceFiles(repoRoot, test)) {
+        warnings.push(
+          `${test} reads source files but no dependency could be inferred; running it always`
+        );
+        note(test, "dependency inference failed (safety net)");
+      }
+      continue;
+    }
+    const matchers = compilePatterns(deps);
+    for (const file of changedFiles) {
+      if (matchesAny(matchers, file)) {
+        note(test, `auto-detected: ${file}`);
+        break;
+      }
+    }
+  }
+
+  return {
+    selected: [...selected].sort(),
+    reasons,
+    notInScript,
+    warnings,
+  };
+}
+
+/**
+ * True when a test file reads something off disk. Used as the signal that a
+ * test *should* have had dependencies but the inference found none.
+ */
+function readsSourceFiles(repoRoot, testRelPath) {
+  const abs = path.join(repoRoot, testRelPath);
+  try {
+    const text = fs.readFileSync(abs, "utf8");
+    return text.includes("readFileSync") || text.includes("readFile(");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Files that change the whole test setup and therefore escalate to the
+ * full suite for that ecosystem. These are the classic silent-skip vector:
+ * they map to no single test, but breaking them breaks everything.
+ */
+const SHARED_INFRA = {
+  // Any Go-side change: go.mod/go.sum move every dependency.
+  "go.mod": "go",
+  "go.sum": "go",
+  // The JS test runner itself.
+  "package.json": "js",
+  "package-lock.json": "js",
+};
+
+/**
+ * Select the Go packages affected by the change set.
+ */
+function selectGoPackages(graph, manifest, changedFiles) {
+  const reasons = new Map();
+  const changedPkgs = new Set();
+  const escalateAll = [];
+
+  const note = (pkg, reason) => {
+    if (!reasons.has(pkg)) reasons.set(pkg, new Set());
+    reasons.get(pkg).add(reason);
+    changedPkgs.add(pkg);
+  };
+
+  for (const file of changedFiles) {
+    // Shared infrastructure escalates to every package.
+    const infra = SHARED_INFRA[file];
+    if (infra === "go") {
+      escalateAll.push(file);
+      continue;
+    }
+
+    if (!file.endsWith(".go")) {
+      // A go:embed asset is invisible to the import graph, but the
+      // embedding package's test binary links the new bytes.
+      const embedder = embedOwnerPackage(graph, file);
+      if (embedder) note(embedder, `embedded asset changed: ${file}`);
+      continue;
+    }
+
+    // A changed test file selects its own package.
+    if (file.endsWith("_test.go")) {
+      const pkg = ownerPackage(graph, file);
+      if (pkg) note(pkg, `test file changed: ${file}`);
+      continue;
+    }
+
+    const pkg = ownerPackage(graph, file);
+    if (pkg) note(pkg, `source changed: ${file}`);
+  }
+
+  // Manifest-declared extra edges: a changed path can pull in a package that
+  // the import graph does not know about.
+  for (const [pkg, spec] of Object.entries(manifest.extraGoPackages)) {
+    const deps = Array.isArray(spec) ? spec : spec.dependsOn ?? [];
+    const matchers = compilePatterns(deps);
+    for (const file of changedFiles) {
+      if (matchesAny(matchers, file)) {
+        note(pkg, `manifest edge: ${file}`);
+        break;
+      }
+    }
+  }
+
+  // A changed migration affects the store packages that embed them. The
+  // embed map already covers internal/store/sqlstore via `migrations`; this
+  // adds the api package, whose handlers read the schema.
+  for (const file of changedFiles) {
+    if (!file.startsWith("migrations/")) continue;
+    for (const pkg of graph.packages) {
+      if (pkg.endsWith("/api")) note(pkg, `migration changed: ${file}`);
+    }
+  }
+
+  if (escalateAll.length > 0) {
+    for (const pkg of graph.packages) {
+      note(pkg, `dependency manifest changed: ${escalateAll.join(", ")}`);
+    }
+  }
+
+  const affected = affectedPackages(graph, changedPkgs);
+  return { affected, changedPkgs, reasons, escalateAll };
+}
+
+/**
+ * Which changed files could not be mapped to any test.
+ *
+ * These are reported, never silently dropped: an unmapped change means we
+ * cannot prove a test was unnecessary.
+ */
+function findUnmapped(changedFiles, goSelected, jsSelected, graph) {
+  const unmapped = [];
+
+  for (const file of changedFiles) {
+    const kind = classify(file);
+
+    // Documentation and tooling changes carry no test obligation.
+    if (kind === "docs" || kind === "npm" || kind === "other") continue;
+
+    let covered = false;
+
+    if (
+      kind === "go-test" ||
+      kind === "go-source" ||
+      kind === "migration" ||
+      kind === "gomod"
+    ) {
+      covered = goSelected > 0;
+    } else if (kind === "js-test") {
+      covered = jsSelected.reasons.has(file);
+    } else if (
+      kind === "js-source" ||
+      kind === "css-source" ||
+      kind === "template"
+    ) {
+      // A JS/CSS/template change is covered when some JS test was selected
+      // for it, or when the file is embedded into a Go package whose tests
+      // were selected.
+      covered = jsSelected.selected.length > 0;
+      if (!covered && embedOwnerPackage(graph, file)) {
+        covered = goSelected > 0;
+      }
+    }
+
+    if (!covered) unmapped.push({ file, kind });
+  }
+
+  return unmapped;
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    usage();
+    return 0;
+  }
+
+  const repoRoot = REPO_ROOT;
+
+  // ---- explicit full-suite opt-in -------------------------------------
+  if (args.all) {
+    console.log(`${C.bold}[affected-tests]${C.reset} --all: running the full suite.`);
+    const goCode = (await runGoTests(["./..."], repoRoot)).code;
+    const tests = listJsTestsInPackageJson(repoRoot);
+    let jsCode = 0;
+    for (const test of tests) {
+      const result = await runJsTest(test, repoRoot);
+      if (result.code !== 0) jsCode = result.code;
+    }
+    return goCode !== 0 || jsCode !== 0 ? 1 : 0;
+  }
+
+  // ---- detect changes -------------------------------------------------
+  let changed;
+  try {
+    changed = detectChanges(repoRoot);
+  } catch (err) {
+    console.error(`${C.red}[affected-tests]${C.reset} ${err.message}`);
+    return 2;
+  }
+
+  const manifest = loadManifest(repoRoot);
+  const manifestProblems = validateManifest(repoRoot, manifest);
+  if (manifestProblems.length > 0) {
+    console.error(`${C.red}[affected-tests]${C.reset} manifest problems:`);
+    for (const p of manifestProblems) console.error(`  - ${p}`);
+    return 2;
+  }
+
+  if (changed.files.length === 0) {
+    console.log(
+      `${C.green}[affected-tests]${C.reset} no changes since HEAD — nothing to test.`
+    );
+    return 0;
+  }
+
+  // ---- select ----------------------------------------------------------
+  let graph;
+  try {
+    graph = buildPackageGraph(repoRoot);
+  } catch (err) {
+    console.error(`${C.red}[affected-tests]${C.reset} ${err.message}`);
+    return 2;
+  }
+
+  const go = selectGoPackages(graph, manifest, changed.files);
+  const js = selectJsTests(repoRoot, manifest, changed.files);
+  const goPatterns = toTestPatterns(packagesWithTests(graph, go.affected));
+  const unmapped = findUnmapped(changed.files, go.affected.size, js, graph);
+
+  // ---- report the plan -------------------------------------------------
+  console.log(`${C.bold}[affected-tests]${C.reset} ${changed.files.length} changed file(s) since HEAD:`);
+  for (const file of changed.files) {
+    const code = changed.status.get(file);
+    console.log(`  ${C.cyan}${code}${C.reset} ${file} ${C.dim}(${classify(file)})${C.reset}`);
+  }
+
+  console.log(
+    `\n${C.bold}Go packages${C.reset} ${goPatterns.length ? C.green + goPatterns.join(" ") + C.reset : C.yellow + "(none)" + C.reset}`
+  );
+
+  if (js.selected.length > 0) {
+    console.log(`${C.bold}JS tests${C.reset} ${C.green}${js.selected.length}${C.reset}`);
+    for (const test of js.selected) {
+      const why = (js.reasons.get(test) ?? []).join("; ");
+      console.log(`  ${test} ${C.dim}(${why})${C.reset}`);
+    }
+  } else {
+    console.log(`${C.bold}JS tests${C.reset} ${C.yellow}(none)${C.reset}`);
+  }
+
+  if (js.notInScript.length > 0) {
+    console.log(
+      `${C.yellow}[affected-tests]${C.reset} ${js.notInScript.length} test file(s) exist but are not in the "test:js" script and are never run:`
+    );
+    for (const t of js.notInScript) console.log(`  ${t}`);
+  }
+
+  if (js.warnings.length > 0) {
+    console.log(
+      `\n${C.yellow}[affected-tests]${C.reset} ${js.warnings.length} warning(s):`
+    );
+    for (const w of js.warnings) console.log(`  ${w}`);
+  }
+
+  if (unmapped.length > 0) {
+    console.log(
+      `\n${C.yellow}[affected-tests]${C.reset} ${unmapped.length} changed file(s) have no known test mapping — no test was run for them:`
+    );
+    for (const { file, kind } of unmapped) {
+      console.log(`  ${file} ${C.dim}(${kind})${C.reset}`);
+    }
+  }
+
+  if (args.explain && go.reasons.size > 0) {
+    console.log(`\n${C.bold}Why each Go package was selected${C.reset}`);
+    for (const pkg of [...go.reasons.keys()].sort()) {
+      console.log(`  ${pkg.replace("github.com/media-link/media-link/", "")}:`);
+      for (const reason of go.reasons.get(pkg)) console.log(`    - ${reason}`);
+    }
+    const dependentsOnly = [...go.affected].filter(
+      (p) => !go.changedPkgs.has(p)
+    );
+    if (dependentsOnly.length > 0) {
+      console.log(
+        `\n${C.dim}Also included as dependents of the changed packages:${C.reset}`
+      );
+      console.log(
+        `  ${dependentsOnly.map((p) => p.replace("github.com/media-link/media-link/", "")).join(" ")}`
+      );
+    }
+  }
+
+  if (args.dryRun) {
+    console.log(`\n${C.bold}[affected-tests]${C.reset} dry run — nothing was executed.`);
+    if (args.strict && unmapped.length > 0) return 2;
+    return 0;
+  }
+
+  // ---- run -------------------------------------------------------------
+  console.log(`\n${C.bold}[affected-tests]${C.reset} running selection...`);
+
+  let failed = false;
+
+  if (goPatterns.length > 0) {
+    console.log(`\n${C.bold}--- go test ${goPatterns.join(" ")} ---${C.reset}`);
+    const result = await runGoTests(goPatterns, repoRoot);
+    if (result.code !== 0) failed = true;
+  }
+
+  if (js.selected.length > 0) {
+    console.log(`\n${C.bold}--- JS tests ---${C.reset}`);
+    for (const test of js.selected) {
+      console.log(`${C.dim}-> ${test}${C.reset}`);
+      const result = await runJsTest(test, repoRoot);
+      if (result.code !== 0) failed = true;
+    }
+  }
+
+  if (failed) {
+    console.error(`\n${C.red}[affected-tests]${C.reset} some selected tests failed.`);
+    return 1;
+  }
+
+  if (args.strict && unmapped.length > 0) {
+    console.error(
+      `\n${C.red}[affected-tests]${C.reset} --strict: ${unmapped.length} changed file(s) have no known test mapping.`
+    );
+    return 2;
+  }
+
+  console.log(`\n${C.green}[affected-tests]${C.reset} all selected tests passed.`);
+  return 0;
+}
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    console.error(`${C.red}[affected-tests]${C.reset} unexpected error: ${err.stack ?? err.message}`);
+    process.exitCode = 2;
+  });

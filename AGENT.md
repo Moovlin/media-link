@@ -53,6 +53,11 @@ binary in `bin/`) stays where it is; the rule covers temporary usage only.
 ## Working on this repo
 
 - Build/test: `make build`, `make test`, `make vet`, `make fmt`, `make tidy`.
+- **Run only the tests your change affects**: `make test-affected` (see
+  `scripts/affected/README.md`). It compares the working tree with `HEAD`,
+  selects the affected Go packages and JS tests, and reports any changed file
+  it could not map to a test. `make test` still runs the whole suite; the
+  affected-tests tool never does that on its own.
 - Module path is `github.com/media-link/media-link`; Go 1.25; dependencies are
   `google/uuid`, `pgx/v5`, `x/net`, `modernc.org/sqlite`, `coreos/go-oidc/v3`
   and `golang.org/x/oauth2`.

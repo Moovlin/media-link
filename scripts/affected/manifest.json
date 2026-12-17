@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "_comment": [
+    "Dependency map for the affected-tests tool (scripts/affected-tests.mjs).",
+    "",
+    "jsTests: which source files each JS behavioural test depends on.",
+    "  - Static assets are usually detected automatically by scanning the test",
+    "    file for the path it loads; the entries below make the coupling",
+    "    explicit and let a test depend on MORE than it loads (a handler whose",
+    "    response shape the test asserts on, for example).",
+    "  - A pattern may use *, **, ? and {a,b}.",
+    "",
+    "goPackages: extra package-level edges the Go import graph cannot see.",
+    "  - migrations/ is embedded by the store packages and by internal/api,",
+    "    so a migration change must run the store tests AND the api tests.",
+    "",
+    "extraGoPackages: changed paths that pull in a package for a runtime",
+    "  reason rather than an import reason."
+  ],
+  "jsTests": {
+    "tests/api-list-items.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/api.js",
+        "internal/api/handlers/items.go",
+        "internal/api/dto/*.go"
+      ]
+    },
+    "tests/auth-guard.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/auth/*.go",
+        "internal/api/handlers/me.go"
+      ]
+    },
+    "tests/card-layout.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/web/web/static/css/app.css"]
+    },
+    "tests/card-links.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js"]
+    },
+    "tests/card-timestamp.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js"]
+    },
+    "tests/card-title-hierarchy.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/web/web/static/css/app.css"
+      ]
+    },
+    "tests/change-sync.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/changes.go",
+        "internal/api/handlers/me.go"
+      ]
+    },
+    "tests/close-button.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js"]
+    },
+    "tests/create-modal.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/delete-item.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/feeds.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/feeds.go"
+      ]
+    },
+    "tests/inbox-feed.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/items.go"
+      ]
+    },
+    "tests/inbox-ignore.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/items.go"
+      ]
+    },
+    "tests/inbox-pagination.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/items.go"
+      ]
+    },
+    "tests/infinite-scroll.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/items.go",
+        "internal/api/handlers/metadata.go"
+      ]
+    },
+    "tests/media-types.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/stats.go"
+      ]
+    },
+    "tests/new-item-label.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/queue-badge.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/queue.go"
+      ]
+    },
+    "tests/queue.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/queue.go"
+      ]
+    },
+    "tests/refresh-funnel.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/metadata.go"
+      ]
+    },
+    "tests/search-create.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/search-filters.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/stats-filters.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/api.js",
+        "internal/api/handlers/stats.go"
+      ]
+    },
+    "tests/status-control.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js", "internal/api/handlers/items.go"]
+    },
+    "tests/tag-apply.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/items.go",
+        "internal/api/handlers/tags.go"
+      ]
+    },
+    "tests/tag-picker.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/tags.go"
+      ]
+    },
+    "tests/tag-suggestions.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/suggestions.go"
+      ]
+    },
+    "tests/top-nav.test.js": {
+      "dependsOn": ["internal/web/web/static/js/app.js"]
+    },
+    "tests/type-bar.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/stats.go"
+      ]
+    },
+    "tests/unauthorized-redirect.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/web/web/static/js/api.js",
+        "internal/auth/*.go"
+      ]
+    },
+    "tests/url-scrape.test.js": {
+      "dependsOn": [
+        "internal/web/web/static/js/app.js",
+        "internal/api/handlers/metadata.go"
+      ]
+    }
+  },
+  "goPackages": {
+    "internal/store": {
+      "dependsOn": ["migrations"]
+    },
+    "internal/store/sqlstore": {
+      "dependsOn": ["migrations"]
+    },
+    "internal/web": {
+      "dependsOn": [
+        "internal/web/web/templates",
+        "internal/web/web/static"
+      ]
+    }
+  },
+  "extraGoPackages": {
+    "internal/api": ["migrations/**"],
+    "internal/store": ["migrations/**"],
+    "internal/store/sqlstore": ["migrations/**"]
+  }
+}
